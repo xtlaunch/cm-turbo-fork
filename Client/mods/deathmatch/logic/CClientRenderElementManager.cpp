@@ -141,6 +141,8 @@ CClientShader* CClientRenderElementManager::CreateShader(const SString& strFile,
                                                          float fPriority, float fMaxDistance, bool bLayered, bool bDebug, int iTypeMask,
                                                          const EffectMacroList& macros)
 {
+    g_pCore->CmlTrail("nowy shader");
+
     // Create the item
     CShaderItem* pShaderItem =
         m_pRenderItemManager->CreateShader(strFile, strRootPath, bIsRawData, strOutStatus, fPriority, fMaxDistance, bLayered, bDebug, iTypeMask, macros);

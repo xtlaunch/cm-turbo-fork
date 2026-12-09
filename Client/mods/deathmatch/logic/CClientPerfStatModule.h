@@ -9,6 +9,8 @@
  *
  *****************************************************************************/
 
+#pragma once
+
 //
 // CClientPerfStatResult
 //
@@ -85,6 +87,57 @@ public:
     virtual void           GetStats(CClientPerfStatResult* pOutResult, const std::map<SString, int>& optionMap, const SString& strFilter) = 0;
 };
 
+struct CTiming
+{
+    unsigned long calls{0};
+    TIMEUS        total_us{0};
+    TIMEUS        max_us{0};
+
+    CTiming() = default;
+    CTiming& operator+=(const CTiming& other)
+    {
+        calls += other.calls;
+        total_us += other.total_us;
+        max_us = std::max(max_us, other.max_us);
+        return *this;
+    }
+};
+
+struct CTimingPair
+{
+    CTiming acc;
+    CTiming prev;
+
+    void Pulse(CTimingPair* above)
+    {
+        if (above)
+            above->acc += prev;
+        prev = acc;
+        acc = CTiming();
+    }
+};
+
+class CTimingBlock
+{
+public:
+    CTimingPair s5;
+    CTimingPair s60;
+    CTimingPair m5;
+    CTimingPair m60;
+
+    void Pulse1s(int flags)
+    {
+        if (flags & 1)
+            s5.Pulse(&s60);
+        if (flags & 2)
+            s60.Pulse(&m5);
+        if (flags & 4)
+            m5.Pulse(&m60);
+        if (flags & 8)
+            m60.Pulse(nullptr);
+    }
+};
+
 //
 // CClientPerfStatLuaTiming
 //
@@ -100,6 +153,11 @@ public:
     virtual void OnLuaMainCreate(CLuaMain* pLuaMain) = 0;
     virtual void OnLuaMainDestroy(CLuaMain* pLuaMain) = 0;
     virtual void UpdateLuaTiming(CLuaMain* pLuaMain, const char* szEventName, TIMEUS timeUs) = 0;
+
+    virtual bool          IsActive() const noexcept = 0;
+    virtual CTimingBlock* GetTimingBlock(CLuaMain* luaMain, const char* eventName, bool createIfNotFound = true) = 0;
+    virtual CTimingBlock* GetResourceTimingBlock(CLuaMain* luaMain) = 0;
+    virtual void          UpdateTimingFast(CTimingBlock* eventTiming, CTimingBlock* resourceTiming, TIMEUS timeUs) noexcept = 0;
 
     static CClientPerfStatLuaTiming* GetSingleton();
 };

@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "CCmlMenuWeb.h"
 #include <game/CGame.h>
 
 extern CCore* g_pCore;
@@ -107,8 +108,10 @@ void CMessageLoopHook::MaybeRefreshMsgQueue()
     // Voodoo
     uint uiUnusedMessageId = 0x3039;
     PostMessage(m_HookedWindowHandle, uiUnusedMessageId, 0, 0);
+    const bool bPrevious = std::exchange(m_bInsideRefresh, true);
     PeekMessage(&msg, NULL, uiUnusedMessageId, uiUnusedMessageId, PM_REMOVE);
     PeekMessage(&msg, NULL, uiUnusedMessageId, uiUnusedMessageId, PM_REMOVE);
+    m_bInsideRefresh = bPrevious;
 }
 
 LRESULT CALLBACK CMessageLoopHook::ProcessMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
@@ -121,6 +124,26 @@ LRESULT CALLBACK CMessageLoopHook::ProcessMessage(HWND hwnd, UINT uMsg, WPARAM w
     if (pThis)
         pThis->m_ProcessMessageTimer.Reset();
 
+    if (pThis && pThis->m_bInsideRefresh && hwnd == pThis->GetHookedWindowHandle())
+    {
+        if (uMsg == WM_CLOSE)
+        {
+            g_pCore->Quit(false);
+            return 0;
+        }
+        if (uMsg == WM_COPYDATA)
+            return 0;
+    }
+
+    if (uMsg == WM_SETCURSOR && pThis && hwnd == pThis->GetHookedWindowHandle() && LOWORD(lParam) == HTCLIENT && CCmlMenuWeb::SystemCursor())
+    {
+        CCmlMenuWeb::ApplyCursor();
+        return TRUE;
+    }
+
+    if (uMsg == WM_XBUTTONDOWN && pThis && hwnd == pThis->GetHookedWindowHandle() && CCmlMenuWeb::WantsKeyboard())
+        CCmlMenuWeb::OnSideButton(HIWORD(wParam) == XBUTTON1 ? 4 : 5);
+
     // Alternate alt-tab system
     if (pThis && hwnd == pThis->GetHookedWindowHandle())
     {
@@ -128,6 +151,7 @@ LRESULT CALLBACK CMessageLoopHook::ProcessMessage(HWND hwnd, UINT uMsg, WPARAM w
         {
             CModManager* pModManager = CModManager::GetSingletonPtr();
             WORD         wState = LOWORD(wParam);
+            g_pCore->CmlTrail(wState == WA_INACTIVE ? "okno w tle" : "okno na wierzchu");
 
             if (pModManager && pModManager->IsLoaded())
             {

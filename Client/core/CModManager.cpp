@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "CCmlDiag.h"
 #include <SharedUtil.Misc.h>
 #include "CModManager.h"
 #define DECLARE_PROFILER_SECTION_CModManager
@@ -23,6 +24,52 @@
 
 template <>
 CModManager* CSingleton<CModManager>::m_pSingleton = NULL;
+
+namespace
+{
+    struct SWarmFile
+    {
+        WString wstrPath;
+        SString strName;
+    };
+
+    unsigned int __stdcall WarmFilesThread(void* pParam)
+    {
+        const std::unique_ptr<std::vector<SWarmFile>> pFiles(static_cast<std::vector<SWarmFile>*>(pParam));
+        for (const SWarmFile& file : *pFiles)
+        {
+            const DWORD  dwStart = GetTickCount32();
+            const HANDLE hFile = CreateFileW(file.wstrPath.c_str(), GENERIC_READ | GENERIC_EXECUTE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hFile == INVALID_HANDLE_VALUE)
+                continue;
+            if (const HANDLE hSection = CreateFileMappingW(hFile, nullptr, PAGE_EXECUTE_READ | SEC_IMAGE, 0, 0, nullptr))
+                CloseHandle(hSection);
+            CloseHandle(hFile);
+            const DWORD dwTime = GetTickCount32() - dwStart;
+            if (dwTime >= 1000)
+                WriteDebugEvent(SString("Slow file open: %s %u ms", *file.strName, dwTime));
+        }
+        return 0;
+    }
+}
+
+void CModManager::WarmFiles()
+{
+    const char* const szNames[] = {"mods\\deathmatch\\" CLIENT_DLL_NAME, "mods\\deathmatch\\lua5.1c.dll", "mods\\deathmatch\\pcre3.dll", "mta\\bass.dll",
+                                   "mta\\bass_fx.dll", "mta\\bassmix.dll", "mta\\tags.dll", "mta\\basswma.dll", "mta\\bassflac.dll",
+                                   "mta\\bassmidi.dll", "mta\\bass_aac.dll", "mta\\bass_ac3.dll", "mta\\bassopus.dll", "mta\\basswebm.dll"};
+
+    auto pFiles = std::make_unique<std::vector<SWarmFile>>();
+    for (const char* szName : szNames)
+        pFiles->push_back({FromUTF8(CalcMTASAPath(szName)), szName});
+
+    const uintptr_t hThread = _beginthreadex(nullptr, 0, WarmFilesThread, pFiles.get(), 0, nullptr);
+    if (!hThread)
+        return;
+    pFiles.release();
+    CloseHandle(reinterpret_cast<HANDLE>(hThread));
+}
 
 void CModManager::RequestLoad(const char* arguments)
 {
@@ -131,6 +178,7 @@ bool CModManager::Start()
         Stop();
 
     bool success = false;
+    m_strLoadError = "";
 
     CMessageLoopHook::GetSingleton().SetRefreshMsgQueueEnabled(false);
     {
@@ -163,6 +211,13 @@ bool CModManager::TryStart()
         const DWORD errorCode = GetLastError();
         char*       buffer = nullptr;
 
+        if (!FileExists(modulePath))
+            m_strLoadError = ToUTF8(L"Brakuje pliku client.dll. Zainstaluj CM Turbo ponownie w launcherze.");
+        else
+            m_strLoadError = ToUTF8(L"Windows nie wczyta\u0142 pliku client.dll. Zainstaluj CM Turbo ponownie w launcherze.");
+        m_strLoadError += SString(" Kod: %u.", errorCode);
+        AddReportLog(3199, SString("client.dll: error %u, exists %d", errorCode, FileExists(modulePath) ? 1 : 0));
+
         DWORD size = FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, errorCode,
                                    MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), reinterpret_cast<LPSTR>(&buffer), 0, nullptr);
 
@@ -188,6 +243,7 @@ bool CModManager::TryStart()
     if (!SharedUtil::TryGetProcAddress(library, "InitClient", initClient))
     {
         CCore::GetSingleton().GetConsole()->Printf("Unable to initialize deathmatch's DLL (missing init)");
+        m_strLoadError = ToUTF8(L"Plik client.dll nie pasuje do tej wersji gry. Zainstaluj CM Turbo ponownie w launcherze.");
         FreeLibrary(library);
         return false;
     }
@@ -197,6 +253,7 @@ bool CModManager::TryStart()
     if (client == nullptr || client->ClientInitialize(m_arguments.c_str(), CCore::GetSingletonPtr()) != 0)
     {
         CCore::GetSingleton().GetConsole()->Printf("Unable to initialize deathmatch's DLL (unable to init, bad version?)");
+        m_strLoadError = ToUTF8(L"Plik client.dll nie pasuje do tej wersji gry. Zainstaluj CM Turbo ponownie w launcherze.");
         FreeLibrary(library);
         return false;
     }
@@ -243,6 +300,8 @@ void CModManager::TryStop()
 
     // Stop all screen grabs
     CGraphics::GetSingleton().GetScreenGrabber()->ClearScreenShotQueue();
+
+    CCmlDiag::SetScriptProbe(nullptr);
 
     // Free the Client DLL
     FreeLibrary(m_library);

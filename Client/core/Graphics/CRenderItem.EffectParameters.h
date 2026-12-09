@@ -70,6 +70,29 @@ struct SStateVar
     int                    iRegister;
     RegMap::ETranslateType iType;
     int                    iSize;
+    bool                   bApplied = false;
+    DWORD                  dwApplied[16] = {};
+
+    bool NeedsApply(const void* pValue, size_t size)
+    {
+        if (bApplied && memcmp(dwApplied, pValue, size) == 0)
+            return false;
+        memcpy(dwApplied, pValue, size);
+        bApplied = true;
+        return true;
+    }
+};
+
+struct SAppliedCommonValues
+{
+    bool                   bValid = false;
+    D3DXMATRIX             matWorld, matView, matProjection;
+    D3DXMATRIX             matViewInv;
+    float                  fTime;
+    D3DXCOLOR              ambient, diffuse, specular;
+    D3DXVECTOR4            direction;
+    IDirect3DBaseTexture9* pDepthBuffer;
+    D3DMATRIX              matMainView, matMainWorld, matMainProjection;
 };
 
 // Info about one D3D register
@@ -93,6 +116,7 @@ class CEffectParameters : public CRenderItem
     DECLARE_CLASS(CEffectParameters, CRenderItem)
     CEffectParameters() : ClassInit(this) {}
     bool                        ApplyCommonHandles();
+    void                        InvalidateAppliedValues();
     bool                        ApplyMappedHandles();
     HRESULT                     Begin(UINT* pPasses, DWORD Flags, bool bWorldRender = true);
     HRESULT                     End(bool bDeviceOperational = true);
@@ -137,6 +161,9 @@ protected:
     bool m_bUsesMappedHandles;
     bool m_bUsesCommonHandles;
     bool m_bSkipUnusedParameters;
+    bool m_bCommonHandlesOverridden = false;
+
+    SAppliedCommonValues m_AppliedCommon;
 
 public:
     ID3DXEffect*                            m_pD3DEffect;
@@ -150,4 +177,5 @@ public:
     std::map<D3DXHANDLE, std::vector<char>> m_defaultValues;
     std::set<D3DXHANDLE>                    m_ModifiedParametersList;
     uint                                    m_uiModifiedParametersRevision;
+    uint                                    m_uiAppliedInstanceId = 0;
 };

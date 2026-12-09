@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "CCmlMenuWeb.h"
 
 using SharedUtil::CalcMTASAPath;
 using std::string;
@@ -66,6 +67,8 @@ CConsole::~CConsole()
 
 void CConsole::Echo(const char* szText)
 {
+    CCmlMenuWeb::OnConsoleText(szText);
+
     // Add to add buffer
     m_strPendingAdd += szText;
     if (!m_strPendingAdd.EndsWith("\n"))
@@ -153,12 +156,16 @@ void CConsole::SetVisible(bool bVisible)
         CMultiplayer* pMultiplayer = CCore::GetSingleton().GetMultiplayer();
         pMultiplayer->DisablePadHandler(bVisible);
 
+        if (bVisible && m_bCmlHidden)
+            m_pWindow->SetPosition(CVector2D(-20000.0f, -20000.0f));
+
         m_pWindow->SetVisible(bVisible);
 
         // Focus the editbox if we show it, de-focus if we hide
         if (bVisible)
         {
-            m_pInput->Activate();
+            if (!m_bCmlHidden)
+                m_pInput->Activate();
             // Flush pending stuff if becoming visible
             FlushPendingAdd();
         }
@@ -189,6 +196,27 @@ void CConsole::ActivateInput()
     m_pInput->Activate();
 }
 
+SString CConsole::GetInputText()
+{
+    return m_pInput ? SString(m_pInput->GetText()) : SString();
+}
+
+void CConsole::SetCmlHidden(bool bHidden)
+{
+    if (!m_pWindow || bHidden == m_bCmlHidden)
+        return;
+    m_bCmlHidden = bHidden;
+    if (bHidden)
+    {
+        m_vecCmlSavedPos = m_pWindow->GetPosition();
+        m_pWindow->SetPosition(CVector2D(-20000.0f, -20000.0f));
+    }
+    else
+    {
+        m_pWindow->SetPosition(m_vecCmlSavedPos);
+    }
+}
+
 bool CConsole::OnCloseButtonClick(CGUIElement* pElement)
 {
     SetVisible(false);
@@ -203,6 +231,18 @@ bool CConsole::History_OnTextChanged(CGUIElement* pElement)
 
     // Roger that
     return true;
+}
+
+void CConsole::ExecuteCmlInput(const SString& strInput)
+{
+    if (strInput.empty())
+        return;
+    if (m_pConsoleHistory->Empty() || m_pConsoleHistory->GetLast() != strInput)
+        m_pConsoleHistory->Add(strInput.c_str());
+    CConsoleLogger::GetSingleton().LinePrintf("[Input]  : %s", strInput.c_str());
+    std::string strCmd, strCmdLine;
+    GetCommandInfo(strInput, strCmd, strCmdLine);
+    CCommands::GetSingleton().Execute(strCmd.c_str(), strCmdLine.c_str());
 }
 
 bool CConsole::Edit_OnTextAccepted(CGUIElement* pElement)

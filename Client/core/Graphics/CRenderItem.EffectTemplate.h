@@ -38,6 +38,7 @@ class CEffectTemplate : public CEffectParameters
     bool                       m_bHaveFilesChanged;
     SString                    m_strTechniqueName;
     std::map<SString, SString> m_FileMD5Map;
+    std::map<SString, std::pair<unsigned long long, unsigned long long>> m_FileStatMap;
     CTickCount                 m_TickCountLastUsed;
     uint                       m_uiCloneCount;
     HRESULT                    m_CreateHResult;

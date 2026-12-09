@@ -12,6 +12,7 @@
 #include "Main.h"
 #include "Utils.h"
 #include "Dialogs.h"
+#include "CmlStartTimer.h"
 #include "D3DStuff.h"
 #include "../core/FastFailCrashHandler/WerCrashHandler.h"
 #include <version.h>
@@ -1547,8 +1548,7 @@ void CheckDataFiles()
     }
 
     // Check for essential MTA files
-    static const char* dataFiles[] = {"MTA\\cgui\\images\\background_logo.png",
-                                      "MTA\\cgui\\images\\radarset\\up.png",
+    static const char* dataFiles[] = {"MTA\\cgui\\images\\radarset\\up.png",
                                       "MTA\\cgui\\images\\busy_spinner.png",
                                       "MTA\\data\\gta_sa_diff.dat",
                                       "MTA\\D3DX9_42.dll",
@@ -1649,12 +1649,34 @@ void CheckDataFiles()
 #endif
         {"F1CA5A1E77965777AC26A81EAF345A7A", "XInput9_1_0_mta.dll"}};
 
+    SString strIntegritySig;
     for (uint i = 0; i < NUMELMS(integrityCheckList); ++i)
+    {
+        BY_HANDLE_FILE_INFORMATION info = {};
+        const SString              filePath = PathJoin(strMTASAPath, "mta", integrityCheckList[i].fileName);
+        const HANDLE               hFile = CreateFileW(FromUTF8(filePath), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        const bool                 bInfo = hFile != INVALID_HANDLE_VALUE && GetFileInformationByHandle(hFile, &info);
+        if (hFile != INVALID_HANDLE_VALUE)
+            CloseHandle(hFile);
+        if (bInfo)
+            strIntegritySig += SString("%s:%lu:%lu:%lu:%lu:%lu:%lu:%lu:%lu:%lu;", integrityCheckList[i].fileName, info.nFileSizeHigh, info.nFileSizeLow,
+                                       info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime, info.ftCreationTime.dwHighDateTime,
+                                       info.ftCreationTime.dwLowDateTime, info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow);
+        else
+            strIntegritySig += "-;";
+    }
+    const SString strIntegrityHash = CMD5Hasher::CalculateHexString(strIntegritySig.c_str(), strIntegritySig.length());
+    const bool    bIntegrityCached = GetApplicationSetting("cml-integrity") == strIntegrityHash;
+    bool          bIntegrityOk = true;
+
+    for (uint i = 0; i < NUMELMS(integrityCheckList) && !bIntegrityCached; ++i)
     {
         const IntegrityCheck& check = integrityCheckList[i];
         const SString         filePath = PathJoin(strMTASAPath, "mta", check.fileName);
         if (!ValidatePath(filePath) || !FileExists(filePath))
         {
+            bIntegrityOk = false;
             DisplayErrorMessageBox(SString(_("Data file %s is missing. Possible virus activity."), check.fileName), _E("CL30"), "maybe-virus2");
             break;
         }
@@ -1662,10 +1684,14 @@ void CheckDataFiles()
         const SString computed = CMD5Hasher::CalculateHexString(filePath);
         if (!computed.CompareI(check.hash))
         {
+            bIntegrityOk = false;
             DisplayErrorMessageBox(SString(_("Data file %s is modified. Possible virus activity."), check.fileName), _E("CL30"), "maybe-virus2");
             break;
         }
     }
+    if (!bIntegrityCached && bIntegrityOk)
+        SetApplicationSetting("cml-integrity", strIntegrityHash);
+    WriteDebugEvent(bIntegrityCached ? "Loader - sumy plikow MTA z pamieci (bez zmian)" : "Loader - sumy plikow MTA policzone");
 
     // Check for ASI files
     std::vector<SString> gtaAsiFiles = FindFiles(PathJoin(strGTAPath, "*.asi"), true, false);
@@ -1858,11 +1884,13 @@ int LaunchGame(SString strCmdLine)
 
     SetDllDirectory(PathJoin(strMTASAPath, "mta"));
 
+#if !defined(CML_LOCAL_FORK)
     if (!CheckService(CHECK_SERVICE_PRE_CREATE) && !IsUserAdmin())
     {
         RelaunchAsAdmin(strCmdLine, _("Fix configuration issue"));
         ExitProcess(EXIT_OK);
     }
+#endif
 
     // Do some D3D things
     BeginD3DStuff();
@@ -1945,6 +1973,7 @@ int LaunchGame(SString strCmdLine)
         }
     }
 
+    CmlStartMark("proces gry utworzony");
     WriteDebugEvent(SString("Loader - Process created: %s %s", *strGTAEXEPath, *GetApplicationSetting("serial")));
     WriteDebugEvent(SString("Loader - Process ID: %lu, Thread ID: %lu", piLoadee.dwProcessId, piLoadee.dwThreadId));
 
@@ -1983,6 +2012,7 @@ int LaunchGame(SString strCmdLine)
                 if (!WatchDogIsSectionOpen("L3"))  // Gets closed when loading screen is shown
                 {
                     WriteDebugEvent("Loader - L3 closed");
+                    CmlStartMark("gra w menu (loader)");
                     break;
                 }
 
@@ -2202,11 +2232,10 @@ int LaunchGame(SString strCmdLine)
                         // Build core.log entry
                         SYSTEMTIME st{};
                         GetLocalTime(&st);
-                        const auto strMTAVersionFull =
-                            SString("%s.%s", MTA_DM_BUILDTAG_LONG, *GetApplicationSetting("mta-version-ext").SplitRight(".", nullptr, -2));
+                        const auto strVersionText = GetTurboVersionText();
 
                         SString coreLogEntry;
-                        coreLogEntry += SString("Version = %s\n", strMTAVersionFull.c_str());
+                        coreLogEntry += SString("Version = %s\n", strVersionText.c_str());
                         coreLogEntry += SString("Time = %04d-%02d-%02d %02d:%02d:%02d\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
                         coreLogEntry += SString("Module = %s\n", werInfo.moduleName.empty() ? "unknown" : werInfo.moduleName.c_str());
                         coreLogEntry += SString("Code = 0x%08X (%s)\n", werInfo.exceptionCode, exceptionName);

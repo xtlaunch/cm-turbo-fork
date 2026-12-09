@@ -10,6 +10,8 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <game/CCamera.h>
+#include <game/CCam.h>
 
 CProxyDirectInputDevice8::CProxyDirectInputDevice8(IDirectInputDevice8A* pDevice)
 {
@@ -100,6 +102,54 @@ HRESULT CProxyDirectInputDevice8::Unacquire()
     return m_pDevice->Unacquire();
 }
 
+namespace
+{
+    float g_fCmlMouseRestX = 0.0f;
+    float g_fCmlMouseRestY = 0.0f;
+
+    void CmlScaleMouse(DIMOUSESTATE* pState)
+    {
+        CGame* pGame = CCore::GetSingleton().GetGame();
+        if (!pGame || !CCore::GetSingleton().IsConnected())
+            return;
+        CCamera* pCamera = pGame->GetCamera();
+        CCam*    pCam = pCamera ? pCamera->GetCam(pCamera->GetActiveCam()) : nullptr;
+        if (!pCam)
+            return;
+        const char* szCvar = nullptr;
+        switch (pCam->GetMode())
+        {
+            case MODE_CAM_ON_A_STRING:
+            case MODE_BEHINDBOAT:
+                szCvar = "cml_mouse_veh";
+                break;
+            case MODE_SNIPER:
+            case MODE_ROCKETLAUNCHER:
+            case MODE_M16_1STPERSON:
+            case MODE_HELICANNON_1STPERSON:
+            case MODE_CAMERA:
+            case MODE_ROCKETLAUNCHER_HS:
+            case MODE_AIMWEAPON:
+            case MODE_AIMWEAPON_FROMCAR:
+            case MODE_AIMWEAPON_ATTACHED:
+                szCvar = "cml_mouse_aim";
+                break;
+            default:
+                return;
+        }
+        const int iPercent = std::max(10, std::min(CVARS_GET_VALUE<int>(szCvar), 300));
+        if (iPercent == 100)
+            return;
+        const float fScale = iPercent / 100.0f;
+        const float fX = pState->lX * fScale + g_fCmlMouseRestX;
+        const float fY = pState->lY * fScale + g_fCmlMouseRestY;
+        pState->lX = static_cast<LONG>(fX);
+        pState->lY = static_cast<LONG>(fY);
+        g_fCmlMouseRestX = fX - pState->lX;
+        g_fCmlMouseRestY = fY - pState->lY;
+    }
+}
+
 HRESULT CProxyDirectInputDevice8::GetDeviceState(DWORD a, LPVOID b)
 {
     HRESULT hResult = 0;
@@ -124,7 +174,10 @@ HRESULT CProxyDirectInputDevice8::GetDeviceState(DWORD a, LPVOID b)
         }
     }
 
-    return m_pDevice->GetDeviceState(a, b);
+    hResult = m_pDevice->GetDeviceState(a, b);
+    if (SUCCEEDED(hResult) && b && (a == sizeof(DIMOUSESTATE) || a == sizeof(DIMOUSESTATE2)))
+        CmlScaleMouse(static_cast<DIMOUSESTATE*>(b));
+    return hResult;
 }
 
 HRESULT CProxyDirectInputDevice8::GetDeviceData(DWORD a, LPDIDEVICEOBJECTDATA b, LPDWORD c, DWORD d)

@@ -1394,6 +1394,9 @@ void CClientPed::GetIntoVehicle(CClientVehicle* pVehicle, unsigned int uiSeat, u
 
 void CClientPed::WarpIntoVehicle(CClientVehicle* pVehicle, unsigned int uiSeat)
 {
+    if (m_bIsLocalPlayer && pVehicle)
+        g_pCore->CmlTrail("przeniesienie do auta, model", nullptr, pVehicle->GetModel());
+
     // Ensure vehicle model is loaded
     CModelInfo* pModelInfo = pVehicle->GetModelInfo();
     if (g_pGame->IsASyncLoadingEnabled() && !pModelInfo->IsLoaded())
@@ -1587,6 +1590,9 @@ void CClientPed::ResetToOutOfVehicleWeapon()
 
 CClientVehicle* CClientPed::RemoveFromVehicle(bool bSkipWarpIfGettingOut)
 {
+    if (m_bIsLocalPlayer && m_pOccupiedVehicle)
+        g_pCore->CmlTrail("wysiadanie, model", nullptr, m_pOccupiedVehicle->GetModel());
+
     SetWarpInToVehicleRequired(false);
     SetDoingGangDriveby(false);
 

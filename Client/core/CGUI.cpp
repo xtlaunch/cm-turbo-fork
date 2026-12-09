@@ -11,6 +11,8 @@
 
 #include "StdInc.h"
 #include "CNewsBrowser.h"
+#include "CCmlAccount.h"
+#include "CCmlMenuWeb.h"
 #include <game/CGame.h>
 #include <windowsx.h>
 
@@ -45,6 +47,7 @@ CLocalGUI::CLocalGUI()
     m_LastSettingsRevision = -1;
     m_LocaleChangeCounter = 0;
     m_bHasQueuedLocaleChange = false;
+    m_bPendingRestartPrompt = false;
 }
 
 CLocalGUI::~CLocalGUI()
@@ -104,6 +107,8 @@ void CLocalGUI::SetSkin(const char* szName)
         CreateWindows(guiWasLoaded);
         m_pConsole->SetPosition(consolePos);
         m_pConsole->SetSize(consoleSize);
+        // QuestionBox was destroyed with MainMenu; re-show if settings still need a restart
+        TryShowRestartPrompt();
     }
 
     if (CCore::GetSingleton().GetConsole() && !error.empty())
@@ -143,6 +148,8 @@ void CLocalGUI::ChangeLocale(const char* szName)
         CreateWindows(guiWasLoaded);
         m_pConsole->SetPosition(consolePos);
         m_pConsole->SetSize(consoleSize);
+        // QuestionBox was destroyed with MainMenu; re-show if settings still need a restart
+        TryShowRestartPrompt();
     }
 }
 
@@ -160,9 +167,10 @@ void CLocalGUI::CreateWindows(bool bGameIsAlreadyLoaded)
 
     // Create the overlayed version labels
     CVector2D ScreenSize = pGUI->GetResolution();
-    SString   strText = "MTA:SA " MTA_DM_BUILDTAG_SHORT;
-    if (_NETCODE_VERSION_BRANCH_ID != 0x04)
-        strText += SString(" (%X)", _NETCODE_VERSION_BRANCH_ID);
+    SString   strText = SString("MTA:SA %d.%d - CM Turbo", MTASA_VERSION_MAJOR, MTASA_VERSION_MINOR);
+    const SString strTurbo = CCmlAccount::TurboVersion();
+    if (!strTurbo.empty())
+        strText += " " + strTurbo;
     m_pLabelVersionTag = reinterpret_cast<CGUILabel*>(pGUI->CreateLabel(strText));
     m_pLabelVersionTag->SetSize(CVector2D(m_pLabelVersionTag->GetTextExtent() + 5, 18));
     m_pLabelVersionTag->SetPosition(CVector2D(ScreenSize.fX - m_pLabelVersionTag->GetTextExtent() - 5, ScreenSize.fY - 15));
@@ -245,6 +253,59 @@ void CLocalGUI::RequestLocaleChange(const SString& strLocale)
     // Keep the cvar at the last applied locale so dependent systems remain stable while we rebuild UI
     if (!m_LastLocaleName.empty() && strCurrentLocale != m_LastLocaleName)
         CVARS_SET("locale", m_LastLocaleName);
+}
+
+void CLocalGUI::RequestRestartPrompt()
+{
+    m_bPendingRestartPrompt = true;
+    TryShowRestartPrompt();
+}
+
+void CLocalGUI::TryShowRestartPrompt()
+{
+    if (!m_bPendingRestartPrompt || !m_pMainMenu)
+        return;
+
+    // Wait until locale/skin rebuilds finish so the prompt is not destroyed with MainMenu
+    if (m_bHasQueuedLocaleChange)
+        return;
+
+    SString strCurrentSkinName;
+    CVARS_GET("current_skin", strCurrentSkinName);
+    if (!strCurrentSkinName.empty() && strCurrentSkinName != m_LastSkinName)
+        return;
+
+    CQuestionBox* pQuestionBox = m_pMainMenu->GetQuestionWindow();
+    if (pQuestionBox->IsVisible())
+        return;
+
+    SString strMessage = _("Some settings will be changed when you next start MTA");
+    strMessage += _("\n\nDo you want to restart now?");
+    pQuestionBox->Reset();
+    pQuestionBox->SetTitle(_("RESTART REQUIRED"));
+    pQuestionBox->SetMessage(strMessage);
+    pQuestionBox->SetButton(0, _("No"));
+    pQuestionBox->SetButton(1, _("Yes"));
+    pQuestionBox->SetCallback(RestartPromptCallBack);
+    pQuestionBox->Show();
+}
+
+void CLocalGUI::RestartPromptCallBack(void* pData, unsigned int uiButton)
+{
+    CLocalGUI* pLocalGUI = CLocalGUI::GetSingletonPtr();
+    if (!pLocalGUI)
+        return;
+
+    if (CMainMenu* pMainMenu = pLocalGUI->GetMainMenu())
+        pMainMenu->GetQuestionWindow()->Reset();
+
+    pLocalGUI->ClearRestartPrompt();
+
+    if (uiButton == 1)
+    {
+        SetOnQuitCommand("restart");
+        CCore::GetSingleton().Quit();
+    }
 }
 
 void CLocalGUI::ApplyQueuedLocale()
@@ -347,6 +408,9 @@ void CLocalGUI::DoPulse()
         if (m_LocaleChangeCounter >= 5)
             ApplyQueuedLocale();
     }
+
+    // Show after any deferred locale/skin work so a prior prompt is not lost
+    TryShowRestartPrompt();
 }
 
 void CLocalGUI::Draw()
@@ -419,6 +483,8 @@ void CLocalGUI::Restore()
 
 void CLocalGUI::DrawMouseCursor()
 {
+    if (CCmlMenuWeb::SystemCursorVisible())
+        return;
     CGUI* pGUI = CCore::GetSingleton().GetGUI();
 
     pGUI->DrawMouseCursor();
@@ -777,7 +843,7 @@ bool CLocalGUI::InputGoesToGUI()
     // Here we're supposed to check if things like menues are up, console is up or the chatbox is expecting input
     // If the console is visible OR the chat is expecting input OR the mainmenu is visible
     return (IsConsoleVisible() || IsMainMenuVisible() || IsChatBoxInputEnabled() || m_bForceCursorVisible || pGUI->GetGUIInputEnabled() ||
-            !CCore::GetSingleton().IsFocused() || IsWebRequestGUIVisible());
+            !CCore::GetSingleton().IsFocused() || IsWebRequestGUIVisible() || CCmlMenuWeb::WantsMouse());
 }
 
 void CLocalGUI::ForceCursorVisible(bool bVisible)

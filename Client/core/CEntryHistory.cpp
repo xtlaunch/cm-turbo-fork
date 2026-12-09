@@ -36,6 +36,7 @@ void CEntryHistory::Add(SString line)
 
     // Push new entry to front
     m_entries.push_front(line);
+    ++m_uiRevision;
 
     // Is the list too big? Remove the last items
     while (m_entries.size() > m_maxEntries)
@@ -97,6 +98,7 @@ void CEntryHistory::LoadFromFile(SString filename)
         if (buffer[0] && !Contains(buffer))
             m_entries.push_back(CEntryHistoryItem(buffer));
     infile.close();
+    ++m_uiRevision;
 }
 
 //

@@ -517,6 +517,13 @@ void CCommandFuncs::ShowFrameGraph(const char* szParameters)
     GetGraphStats()->SetEnabled(bShow);
 }
 
+void CCommandFuncs::CefStat(const char* szParameters)
+{
+    CWebCoreInterface* pWebCore = g_pCore->GetWebCore();
+    if (pWebCore)
+        g_pCore->GetConsole()->Print(pWebCore->GetPaintStats());
+}
+
 void CCommandFuncs::JingleBells(const char* szParameters)
 {
     g_strJingleBells = szParameters;

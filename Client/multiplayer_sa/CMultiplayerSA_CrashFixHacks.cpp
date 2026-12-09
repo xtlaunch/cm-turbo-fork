@@ -439,25 +439,62 @@ void _declspec(naked) HOOK_CrashFix_Misc14()
 }
 
 ////////////////////////////////////////////////////////////////////////
-void _cdecl DoWait(HANDLE hHandle)
+struct SCdStream
 {
-    DWORD dwWait = 4000;
-    DWORD dwResult = WaitForSingleObject(hHandle, dwWait);
-    if (dwResult == WAIT_TIMEOUT)
+    DWORD         dwPosition;
+    volatile LONG lSectorsToRead;
+    void*         pBuffer;
+    BYTE          byteUnused;
+    volatile BYTE bWaiting;
+    volatile BYTE bInUse;
+    BYTE          bytePad;
+    volatile LONG lStatus;
+    HANDLE        hSemaphore;
+};
+static_assert(offsetof(SCdStream, bWaiting) == 0xD && offsetof(SCdStream, lStatus) == 0x10 && offsetof(SCdStream, hSemaphore) == 0x14, "SCdStream");
+
+struct SCmlDiskWaitScope
+{
+    SCmlDiskWaitScope()
     {
-        AddReportLog(6211, SString("WaitForSingleObject timed out with %08x and %dms", hHandle, dwWait));
-        // This thread lock bug in GTA will have to be fixed one day.
-        // Until then, a 5 second freeze should be long enough for the loading thread to have finished it's job.
-#if 0
-        _wassert ( _CRT_WIDE("\
-            Press IGNORE  ('I' Key) \n\
-            Press IGNORE  ('I' Key) \n\
-            Press IGNORE  ('I' Key) \n\
-            Press IGNORE  ('I' Key) \n\
-            ")
-         , _CRT_WIDE(__FILE__), __LINE__);
-#endif
-        dwResult = WaitForSingleObject(hHandle, 1000);
+        if (g_pCore)
+            g_pCore->CmlDiskWait(true);
+    }
+    ~SCmlDiskWaitScope()
+    {
+        if (g_pCore)
+            g_pCore->CmlDiskWait(false);
+    }
+};
+
+void _cdecl DoWait(SCdStream* pStream)
+{
+    constexpr DWORD MAX_WAIT_MS = 15000;
+    constexpr DWORD SLICE_MS = 20;
+
+    SCmlDiskWaitScope diskWait;
+    const DWORD       dwStart = GetTickCount32();
+    while (true)
+    {
+        const DWORD dwResult = WaitForSingleObject(pStream->hSemaphore, SLICE_MS);
+        if (pStream->lSectorsToRead == 0)
+        {
+            if (dwResult == WAIT_TIMEOUT)
+                WaitForSingleObject(pStream->hSemaphore, SLICE_MS);
+            return;
+        }
+
+        if (dwResult == WAIT_FAILED)
+            Sleep(SLICE_MS);
+
+        if (GetTickCount32() - dwStart >= MAX_WAIT_MS)
+        {
+            AddReportLog(6211, SString("Streaming read timed out after %dms (sectors %d, in use %d, status %d)", MAX_WAIT_MS, pStream->lSectorsToRead,
+                                       pStream->bInUse, pStream->lStatus));
+            if (g_pCore)
+                g_pCore->CmlSaved("wczytywanie");
+            return;
+        }
     }
 }
 
@@ -473,7 +510,7 @@ void _declspec(naked) HOOK_FreezeFix_Misc15()
         pop edx
         pushad
 
-        push eax
+        push esi
         call DoWait
         add esp, 4
 
@@ -976,6 +1013,61 @@ cont:
         call    CrashAverted
         // Skip much code
         jmp     RETURN_CrashFix_Misc30B
+    }
+}
+
+////////////////////////////////////////////////////////////////////////
+// CAnimBlendAssociation::SetCurrentTime
+// 
+// "this" is invalid
+////////////////////////////////////////////////////////////////////////
+#define HOOKPOS_CrashFix_Misc32                             0x4CEA80
+#define HOOKSIZE_CrashFix_Misc32                            8
+DWORD RETURN_CrashFix_Misc32 = 0x4CEA88;
+
+void _declspec(naked) HOOK_CrashFix_Misc32()
+{
+    _asm
+    {
+        test    ecx, ecx
+        jz      cont
+
+        // Check hierarchy pointer (offset 0x14)
+        // We can use eax as scratch because it gets overwritten by the first replaced instruction anyway
+        mov     eax, [ecx+14h]
+        test    eax, eax
+        jz      cont
+
+        // Execute replaced code
+        mov     eax, [esp+4]
+        fld     dword ptr [esp+4]
+        jmp     RETURN_CrashFix_Misc32
+
+    cont:
+        push    32
+        call    CrashAverted
+        retn    4
+    }
+}
+
+#define HOOKPOS_CrashFix_ColPoolFull                        0x41B227
+#define HOOKSIZE_CrashFix_ColPoolFull                       5
+DWORD RETURN_CrashFix_ColPoolFull = 0x41B22C;
+DWORD RETURN_CrashFix_ColPoolFullSkip = 0x41B2CB;
+void _declspec(naked) HOOK_CrashFix_ColPoolFull()
+{
+    _asm
+    {
+        test    esi, esi
+        jz      skip
+
+        mov     eax, ds:[0x0C8E0C8]
+        jmp     RETURN_CrashFix_ColPoolFull
+
+    skip:
+        push    56
+        call    CrashAverted
+        jmp     RETURN_CrashFix_ColPoolFullSkip
     }
 }
 
@@ -2154,6 +2246,28 @@ static void _declspec(naked) HOOK_CFire_ProcessFire()
     }
 }
 
+#define HOOKPOS_CCollisionData_GetShadTrianglePoint  0x40F640
+#define HOOKSIZE_CCollisionData_GetShadTrianglePoint 7
+static constexpr DWORD CONTINUE_CCollisionData_GetShadTrianglePoint = 0x40F647;
+static void _declspec(naked) HOOK_CCollisionData_GetShadTrianglePoint()
+{
+    _asm
+    {
+        cmp dword ptr [ecx+28h], 10000h
+        jb bad
+        mov eax, [esp+8]
+        mov edx, [ecx+28h]
+        jmp CONTINUE_CCollisionData_GetShadTrianglePoint
+
+        bad:
+        mov eax, [esp+4]
+        mov dword ptr [eax], 0
+        mov dword ptr [eax+4], 0
+        mov dword ptr [eax+8], 0
+        ret 8
+    }
+}
+
 //////////////////////////////////////////////////////////////////////////////////////////
 //
 // Setup hooks for CrashFixHacks
@@ -2191,6 +2305,8 @@ void CMultiplayerSA::InitHooks_CrashFixHacks()
     EZHookInstall(CrashFix_Misc28);
     EZHookInstall(CrashFix_Misc29);
     EZHookInstallChecked(CrashFix_Misc30);
+    EZHookInstall(CrashFix_Misc32);
+    EZHookInstall(CrashFix_ColPoolFull);
     EZHookInstall(CClumpModelInfo_GetFrameFromId);
     EZHookInstallChecked(CEntity_GetBoundRect);
     EZHookInstallChecked(CVehicle_AddUpgrade);
@@ -2216,6 +2332,7 @@ void CMultiplayerSA::InitHooks_CrashFixHacks()
     EZHookInstall(FxSystemBP_c__Load);
     EZHookInstall(FxPrim_c__Enable);
     EZHookInstall(CFire_ProcessFire);
+    EZHookInstall(CCollisionData_GetShadTrianglePoint);
 
     // Install train crossing crashfix (the temporary variable is required for the template logic)
     void (*temp)() = HOOK_TrainCrossingBarrierCrashFix<RETURN_CObject_Destructor_TrainCrossing_Check, RETURN_CObject_Destructor_TrainCrossing_Invalid>;

@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "CCmlFrameProf.h"
 #include "CProxyDirect3DIndexBuffer.h"
 
 /////////////////////////////////////////////////////////////
@@ -23,6 +24,7 @@ CProxyDirect3DIndexBuffer::CProxyDirect3DIndexBuffer(IDirect3DDevice9* InD3DDevi
                                                      D3DFORMAT Format, D3DPOOL Pool)
     : m_pStats(Usage & D3DUSAGE_DYNAMIC ? &g_StaticMemoryState.DynamicIndexBuffer : &g_StaticMemoryState.StaticIndexBuffer)
 {
+    ms_pVTable = *reinterpret_cast<void**>(static_cast<IDirect3DIndexBuffer9*>(this));
     m_pOriginal = pOriginal;
     m_iMemUsed = Length;
     m_dwUsage = Usage;
@@ -105,6 +107,7 @@ ULONG CProxyDirect3DIndexBuffer::Release()
 /////////////////////////////////////////////////////////////
 HRESULT CProxyDirect3DIndexBuffer::Lock(UINT OffsetToLock, UINT SizeToLock, void** ppbData, DWORD Flags)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     if (m_pStats)
         m_pStats->iLockedCount++;
 

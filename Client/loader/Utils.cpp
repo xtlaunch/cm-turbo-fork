@@ -25,6 +25,9 @@
 #include <wintrust.h>
 #include <version.h>
 #include <windows.h>
+#ifndef CML_REG_ROOT
+    #define CML_REG_ROOT HKEY_LOCAL_MACHINE
+#endif
 #pragma comment(lib, "wintrust")
 
 namespace fs = std::filesystem;
@@ -510,7 +513,7 @@ namespace
         const WString wstrValueName = FromUTF8(strName);
 
         HKEY hKey = nullptr;
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, wstrSubKey.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS || !hKey)
+        if (RegOpenKeyExW(CML_REG_ROOT, wstrSubKey.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS || !hKey)
             return "";
 
         DWORD valueType = REG_SZ;
@@ -550,7 +553,7 @@ namespace
         const WString wstrValue = FromUTF8(strValue);
 
         HKEY hKey = nullptr;
-        if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, wstrSubKey.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS | KEY_WOW64_64KEY, nullptr, &hKey,
+        if (RegCreateKeyExW(CML_REG_ROOT, wstrSubKey.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS | KEY_WOW64_64KEY, nullptr, &hKey,
                             nullptr) != ERROR_SUCCESS ||
             !hKey)
             return;
@@ -573,7 +576,7 @@ namespace
         const WString wstrValueName = FromUTF8("Last Run Location");
 
         HKEY hKey = nullptr;
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, wstrSubKey.c_str(), 0, KEY_READ | viewFlag, &hKey) != ERROR_SUCCESS || !hKey)
+        if (RegOpenKeyExW(CML_REG_ROOT, wstrSubKey.c_str(), 0, KEY_READ | viewFlag, &hKey) != ERROR_SUCCESS || !hKey)
             return "";
 
         DWORD valueType = REG_SZ;
@@ -727,6 +730,17 @@ void SetMTASAPathSource(bool bReadFromRegistry)
     }
 }
 
+SString GetTurboVersionText()
+{
+    SString strVersion;
+    if (!FileLoad(std::nothrow, PathJoin(GetMTASAPath(), "cml-version.txt"), strVersion, 64))
+        return "CM Turbo";
+    strVersion = strVersion.TrimEnd("\n").TrimEnd("\r").TrimEnd(" ");
+    if (strVersion.empty() || strVersion.length() > 17 || strVersion.find_first_not_of("0123456789.") != std::string::npos)
+        return "CM Turbo";
+    return SString("CM Turbo %s", *strVersion);
+}
+
 SString GetMTASAPath()
 {
     if (g_strMTASAPath == "")
@@ -802,6 +816,9 @@ ePathResult GetGamePath(SString& strOutResult, bool bFindIfMissing)
 
     // Try HKLM "SOFTWARE\\Multi Theft Auto: San Andreas All\\Common\\"
     pathList.push_back(GetCommonRegistryValue("", "GTA:SA Path"));
+#ifdef CML_LOCAL_FORK
+    pathList.push_back(GetSystemRegistryValue((uint)HKEY_LOCAL_MACHINE, "Software\\Multi Theft Auto: San Andreas All\\Common", "GTA:SA Path"));
+#endif
 
     WriteDebugEvent(SString("GetGamePath: Registry returned '%s'", pathList[0].c_str()));
 

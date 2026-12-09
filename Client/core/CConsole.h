@@ -41,6 +41,12 @@ public:
     bool IsInputActive();
     void ActivateInput();
 
+    SString GetInputText();
+    void    SetCmlHidden(bool bHidden);
+    void    ExecuteCmlInput(const SString& strInput);
+    const CEntryHistory* GetInputHistory() const { return m_pConsoleHistory; }
+    void    DeactivateInput() { if (m_pInput) m_pInput->Deactivate(); }
+
     void GetCommandInfo(const std::string& strIn, std::string& strCmdOut, std::string& strCmdLineOut);
 
     void ResetHistoryChanges();
@@ -91,4 +97,6 @@ private:
     float   m_fInputHeight;
     SString m_strPendingAdd;
     SString m_strSavedInputText;
+    bool      m_bCmlHidden = false;
+    CVector2D m_vecCmlSavedPos;
 };

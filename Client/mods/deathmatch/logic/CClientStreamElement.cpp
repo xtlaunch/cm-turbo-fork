@@ -191,6 +191,27 @@ static float GetBoxDistanceSq(const CVector& vecPosition, const CVector& vecBoxC
     return fDistSq;
 }
 
+void CClientStreamElement::UpdateExpDistance(const CVector& vecCamera, float fMaxDistance)
+{
+    if (!m_bStreamedIn && m_iCachedRadiusCounter > 0 && m_iCachedBoundingBoxCounter > 0 && m_fCachedRadius >= 20)
+    {
+        const CVector& vecMin = m_vecCachedBoundingBox[0];
+        const CVector& vecMax = m_vecCachedBoundingBox[1];
+        const float    fExtent = std::max(std::max(fabsf(vecMin.fX), fabsf(vecMax.fX)), std::max(fabsf(vecMin.fY), fabsf(vecMax.fY))) +
+                              std::max(fabsf(vecMin.fZ), fabsf(vecMax.fZ));
+        const float fReach = fMaxDistance + fExtent * 2.0f;
+        const float fDistanceSq = (m_vecStreamPosition - vecCamera).LengthSquared();
+        if (fDistanceSq > fReach * fReach)
+        {
+            --m_iCachedRadiusCounter;
+            --m_iCachedBoundingBoxCounter;
+            m_fExpDistance = fDistanceSq;
+            return;
+        }
+    }
+    m_fExpDistance = GetDistanceToBoundingBoxSquared(vecCamera);
+}
+
 float CClientStreamElement::GetDistanceToBoundingBoxSquared(const CVector& vecPosition)
 {
     // Do a simple calculation if the element is newly added ( hack/fix for CClientSteamer::AddElement being called in the CClientStreamElement constructor )
@@ -208,8 +229,7 @@ float CClientStreamElement::GetDistanceToBoundingBoxSquared(const CVector& vecPo
         m_iCachedRadiusCounter = 20 + rand() % 50;
     }
 
-    // Do a simple calculation if the element has a small radius
-    if (m_fCachedRadius < 20)
+    if (m_fCachedRadius < 20 || (!IsStreamedIn() && !IsVisibleInAllDimensions() && GetDimension() != m_pStreamer->GetDimension()))
     {
         return (GetStreamPosition() - vecPosition).LengthSquared();
     }

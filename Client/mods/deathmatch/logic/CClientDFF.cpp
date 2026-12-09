@@ -65,9 +65,30 @@ RpClump* CClientDFF::GetLoadedClump(ushort usModelId)
             // Remove raw data from memory (can only do one replace when using raw data)
             SString().swap(m_RawDataBuffer);
         }
+
+        if (!info.pClump)
+            info.strError = g_pGame->GetRenderWare()->TakeLastLoadError();
+        if (!info.pClump && info.strError.BeginsWith("the DFF is damaged"))
+        {
+            SString strFile;
+            if (!m_bIsRawData)
+            {
+                const SString strPath = m_strDffFilename.Replace("\\", "/");
+                const SString strMark = "/" + m_strCmlResource + "/";
+                const size_t  uiAt = m_strCmlResource.empty() ? SString::npos : strPath.rfind(strMark);
+                strFile = uiAt == SString::npos ? ExtractFilename(strPath) : SString(strPath.substr(uiAt + strMark.length()));
+            }
+            g_pCore->CmlSaved("dff", usModelId, m_strCmlResource, strFile);
+        }
     }
 
     return info.pClump;
+}
+
+SString CClientDFF::GetLoadError(unsigned short usModel) const
+{
+    const auto iter = m_LoadedClumpInfoMap.find(usModel);
+    return iter == m_LoadedClumpInfoMap.end() ? SString() : iter->second.strError;
 }
 
 bool CClientDFF::Load(bool isRaw, SString input)
@@ -155,6 +176,8 @@ bool CClientDFF::DoReplaceModel(unsigned short usModel, bool bAlphaTransparency)
 {
     if (!CClientDFFManager::IsReplacableModel(usModel))
         return false;
+
+    g_pCore->CmlModel("DFF", usModel);
 
     if (CClientPlayerClothes::IsValidModel(usModel))
         return ReplaceClothes(usModel);

@@ -36,8 +36,10 @@ CClientObjectManager::CClientObjectManager(CClientManager* pManager)
     // Initialize members
     m_pManager = pManager;
     m_bCanRemoveFromList = true;
-    m_uiMaxStreamedInCount = MAX_OBJECTS_MTA / 2;
-    m_uiMaxLowLodStreamedInCount = MAX_OBJECTS_MTA - m_uiMaxStreamedInCount;
+    bool bMore = false;
+    g_pCore->GetCVars()->Get("cml_more_objects", bMore);
+    m_uiMaxStreamedInCount = bMore ? MAX_OBJECTS_MTA / 2 : MAX_OBJECTS_MTA / 4;
+    m_uiMaxLowLodStreamedInCount = m_uiMaxStreamedInCount;
 }
 
 CClientObjectManager::~CClientObjectManager()
@@ -270,7 +272,7 @@ bool CClientObjectManager::IsLowLodObjectLimitReached()
 
 bool CClientObjectManager::IsHardObjectLimitReached()
 {
-    if (m_uiStreamedInCount + m_uiLowLodStreamedInCount >= MAX_OBJECTS_MTA)
+    if (m_uiStreamedInCount + m_uiLowLodStreamedInCount >= m_uiMaxStreamedInCount + m_uiMaxLowLodStreamedInCount)
         return true;
 
     // If we've run out of either of these limit, don't allow more objects

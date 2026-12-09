@@ -68,6 +68,8 @@ public:
     void OnPostEvent(const char* szName, const CLuaArguments& Arguments, CElement* pSource, CPlayer* pCaller);
     bool OnPreEventFunction(const char* szName, const CLuaArguments& Arguments, CElement* pSource, CPlayer* pCaller, CMapEvent* pMapEvent);
     void OnPostEventFunction(const char* szName, const CLuaArguments& Arguments, CElement* pSource, CPlayer* pCaller, CMapEvent* pMapEvent);
+    bool HasPreEventFunctionHooks() const { return !m_PreEventFunctionHookList.empty(); }
+    bool HasPostEventFunctionHooks() const { return !m_PostEventFunctionHookList.empty(); }
     bool HasPostFunctionHooks() const { return !m_PostFunctionHookList.empty() || m_uiPostFunctionOverride; }
 
 protected:
@@ -91,4 +93,26 @@ protected:
     std::vector<SDebugHookCallInfo>               m_PreEventFunctionHookList;
     std::vector<SDebugHookCallInfo>               m_PostEventFunctionHookList;
     std::map<SString, std::vector<SMaskArgument>> m_MaskArgumentsMap;
+
+    struct SCmlFunctionHookCache
+    {
+        lua_CFunction f;
+        unsigned char ucPre;
+        unsigned char ucPost;
+    };
+    static constexpr unsigned int CML_FUNCTION_CACHE_SIZE = 2048;
+    SCmlFunctionHookCache         m_CmlFunctionCache[CML_FUNCTION_CACHE_SIZE];
+
+    SCmlFunctionHookCache& CmlFunctionCacheEntry(lua_CFunction f)
+    {
+        SCmlFunctionHookCache& e = m_CmlFunctionCache[(reinterpret_cast<uintptr_t>(f) >> 4) % CML_FUNCTION_CACHE_SIZE];
+        if (e.f != f)
+        {
+            e.f = f;
+            e.ucPre = 0;
+            e.ucPost = 0;
+        }
+        return e;
+    }
+    void CmlClearFunctionCache() { memset(m_CmlFunctionCache, 0, sizeof(m_CmlFunctionCache)); }
 };

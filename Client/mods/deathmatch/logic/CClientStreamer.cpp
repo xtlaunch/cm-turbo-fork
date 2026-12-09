@@ -9,6 +9,8 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <algorithm>
+#include <cfloat>
 #include <cstdint>
 using std::list;
 
@@ -175,8 +177,7 @@ void                CClientStreamer::DoPulse(CVector& vecPosition)
     }
 
     // Update distances every frame
-    SetExpDistances(&m_ActiveElements);
-    m_ActiveElements.sort(CompareExpDistance);
+    UpdateActiveElements();
 
     Restream(bMovedFar);
 }
@@ -320,21 +321,40 @@ void CClientStreamer::AddElement(CClientStreamElement* pElement)
 void CClientStreamer::RemoveElement(CClientStreamElement* pElement)
 {
     OnElementEnterSector(pElement, NULL);
-    m_ActiveElements.remove(pElement);
+    if (pElement->m_bInActiveList)
+    {
+        pElement->m_bInActiveList = false;
+        m_ActiveElements.remove(pElement);
+    }
     m_ToStreamOut.remove(pElement);
 }
 
-void CClientStreamer::SetExpDistances(list<CClientStreamElement*>* pList)
+void CClientStreamer::UpdateActiveElements()
 {
-    // Run through our list setting distances to world center
-    CClientStreamElement*                 pElement = NULL;
-    list<CClientStreamElement*>::iterator iter = pList->begin();
-    for (; iter != pList->end(); iter++)
+    static std::vector<std::pair<float, CClientStreamElement*>> sorted;
+    sorted.clear();
+    sorted.reserve(m_ActiveElements.size());
+
+    const float fMaxDistance = m_fMaxDistanceThreshold > 0.0f ? sqrtf(m_fMaxDistanceThreshold) : 0.0f;
+    float       fPrevious = -1.0f;
+    bool        bInOrder = true;
+    for (CClientStreamElement* pElement : m_ActiveElements)
     {
-        pElement = *iter;
-        // Set its distance ^ 2
-        pElement->SetExpDistance(pElement->GetDistanceToBoundingBoxSquared(m_vecPosition));
+        pElement->UpdateExpDistance(m_vecPosition, fMaxDistance);
+        const float fDistance = pElement->GetExpDistance();
+        if (!(fDistance >= fPrevious))
+            bInOrder = false;
+        fPrevious = fDistance;
+        sorted.emplace_back(fDistance == fDistance ? fDistance : FLT_MAX, pElement);
     }
+
+    if (bInOrder)
+        return;
+
+    std::stable_sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    size_t i = 0;
+    for (CClientStreamElement*& pElement : m_ActiveElements)
+        pElement = sorted[i++].second;
 }
 
 void CClientStreamer::AddToSortedList(list<CClientStreamElement*>* pList, CClientStreamElement* pElement)
@@ -344,26 +364,11 @@ void CClientStreamer::AddToSortedList(list<CClientStreamElement*>* pList, CClien
     pElement->SetExpDistance(fDistance);
 
     // Don't add if already in the list
-    if (ListContains(*pList, pElement))
+    if (pElement->m_bInActiveList)
         return;
 
-    // Search through our list. Add it behind the first item further away than this
-    CClientStreamElement*                 pTemp = NULL;
-    list<CClientStreamElement*>::iterator iter = pList->begin();
-    for (; iter != pList->end(); iter++)
-    {
-        pTemp = *iter;
-
-        // Is it further than the one we add?
-        if (pTemp->GetDistanceToBoundingBoxSquared(m_vecPosition) > fDistance)
-        {
-            // Add it before here
-            pList->insert(iter, pElement);
-            return;
-        }
-    }
-
-    // We have no elements in the list, add it at the beginning
+    // DoPulse sorts the list by distance before it is used
+    pElement->m_bInActiveList = true;
     pList->push_back(pElement);
 }
 
@@ -374,15 +379,7 @@ bool CClientStreamer::CompareExpDistance(CClientStreamElement* p1, CClientStream
 
 bool CClientStreamer::IsActiveElement(CClientStreamElement* pElement)
 {
-    list<CClientStreamElement*>::iterator iter = m_ActiveElements.begin();
-    for (; iter != m_ActiveElements.end(); iter++)
-    {
-        if (*iter == pElement)
-        {
-            return true;
-        }
-    }
-    return false;
+    return pElement->m_bInActiveList;
 }
 
 void CClientStreamer::Restream(bool bMovedFar)
@@ -390,7 +387,7 @@ void CClientStreamer::Restream(bool bMovedFar)
     // Avoid swap ping-pong when two candidates are almost the same distance.
     // Distances are squared, so compare against squared hysteresis too.
     constexpr float         swapHysteresisDistanceSq = 10.0f * 10.0f;
-    constexpr std::uint32_t minStreamInDelayAfterOutMs = 1200u;
+    constexpr std::uint32_t minStreamInDelayAfterOutMs = 100u;
     const std::uint32_t     currentTime = static_cast<std::uint32_t>(CClientTime::GetTime());
 
     // Limit distance stream in/out rate
@@ -673,8 +670,6 @@ void CClientStreamer::OnEnterSector(CClientStreamSector* pSector)
         }
     }
     m_pSector = pSector;
-    SetExpDistances(&m_ActiveElements);
-    m_ActiveElements.sort(CompareExpDistance);
 }
 
 void CClientStreamer::OnElementEnterSector(CClientStreamElement* pElement, CClientStreamSector* pSector)

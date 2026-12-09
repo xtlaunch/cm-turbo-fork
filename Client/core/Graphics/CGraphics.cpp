@@ -25,6 +25,26 @@ extern CCore*            g_pCore;
 extern std::atomic<bool> g_bInGTAScene;
 extern std::atomic<bool> g_bInMTAScene;
 
+namespace
+{
+    std::unordered_map<std::string, int> g_CmlTextWidthCache;
+
+    bool CmlTextWidthKey(LPD3DXFONT pDXFont, const char* szText, bool bColorCoded, std::string& strOutKey)
+    {
+        D3DXFONT_DESCW desc = {};
+        if (FAILED(pDXFont->GetDescW(&desc)))
+            return false;
+        const size_t uiTextLen = strlen(szText);
+        if (uiTextLen > 512)
+            return false;
+        strOutKey.resize(sizeof(desc) + 1 + uiTextLen);
+        memcpy(&strOutKey[0], &desc, sizeof(desc));
+        strOutKey[sizeof(desc)] = bColorCoded ? '\x01' : '\x00';
+        memcpy(&strOutKey[sizeof(desc) + 1], szText, uiTextLen);
+        return true;
+    }
+}
+
 using namespace std;
 
 template <>
@@ -692,6 +712,15 @@ float CGraphics::GetDXTextExtent(const char* szText, float fScale, LPD3DXFONT pD
 
     if (pDXFont)
     {
+        std::string strKey;
+        const bool  bCacheable = CmlTextWidthKey(pDXFont, szText, bColorCoded, strKey);
+        if (bCacheable)
+        {
+            const auto iter = g_CmlTextWidthCache.find(strKey);
+            if (iter != g_CmlTextWidthCache.end())
+                return static_cast<float>(iter->second) * fScale;
+        }
+
         RECT    rect = {0, 0, 0, 0};
         WString strText = MbUTF8ToUTF16(szText);
 
@@ -706,7 +735,14 @@ float CGraphics::GetDXTextExtent(const char* szText, float fScale, LPD3DXFONT pD
         // Compute the size of the text itself
         pDXFont->DrawTextW(nullptr, strText.c_str(), strText.length(), &rect, DT_CALCRECT | DT_SINGLELINE, D3DCOLOR_XRGB(0, 0, 0));
 
-        return ((float)(rect.right - rect.left + iAdditionalPixels) * fScale);
+        const int iPixels = rect.right - rect.left + iAdditionalPixels;
+        if (bCacheable)
+        {
+            if (g_CmlTextWidthCache.size() >= 8192)
+                g_CmlTextWidthCache.clear();
+            g_CmlTextWidthCache.emplace(std::move(strKey), iPixels);
+        }
+        return ((float)iPixels * fScale);
     }
     return 0.0f;
 }
@@ -2632,7 +2668,7 @@ void CGraphics::DrawProgressMessage(bool bPreserveBackbuffer)
                 const uint  uiFrameHeight = m_ProgressSpinnerTexture->m_uiSizeY;
                 const uint  uiSpinnerPosX = uiViewportWidth / 2 - uiFrameWidth / 2;
                 const float fScaleX = 1.f / uiNumFrames;
-                const DWORD dwSpinnerColor = 0x90FFFFFF;
+                const DWORD dwSpinnerColor = 0xFFFFFFFF;
 
                 if (m_ProgressAnimTimer.Get() > DUMMY_PROGRESS_ANIMATION_INTERVAL)
                 {

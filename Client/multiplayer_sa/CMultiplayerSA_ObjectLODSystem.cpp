@@ -21,9 +21,15 @@ namespace
 // #define     ARRAY_ModelInfo                 0xA9B0C8
 #define LOW_LOD_DRAW_DISTANCE_SCALE 5
 
+    float g_fVisibilityDistance = 300.0f;
+    float g_fNormalScale = 1.0f;
+    float g_fScanScale = 1.0f;
+    bool  g_bLowLodRequested = false;
+    bool  g_bFarDraw = false;
+
     void SetGlobalDrawDistanceScale(float fValue)
     {
-        MemPut<float>(0x858FD8, 300.f * fValue);
+        g_fVisibilityDistance = 300.f * fValue;
     }
 
     float GetDrawDistanceSetting()
@@ -76,16 +82,21 @@ int OnMY_CRenderer_SetupEntityVisibility_Pre(CEntitySAInterface* pEntity, float&
         saved.bValid = true;
     }
     else
+    {
         saved.bValid = false;
+        if (g_fNormalScale > 1.0f && (pEntity->nType == ENTITY_TYPE_BUILDING || pEntity->nType == ENTITY_TYPE_DUMMY) && !pEntity->IsHighLodEntity() &&
+            pEntity->m_nModelIndex >= 615 && pEntity->m_nModelIndex <= 18631)
+            SetGlobalDrawDistanceScale(g_fNormalScale);
+    }
 
     return -1;  // Proceed with the original function
 }
 
 void OnMY_CRenderer_SetupEntityVisibility_Post(int result, CEntitySAInterface* pEntity, float& fDist)
 {
+    SetGlobalDrawDistanceScale(1);
     if (saved.bValid)
     {
-        SetGlobalDrawDistanceScale(1);
         saved.pModelInfo->fLodDistanceUnscaled = saved.fLodDistanceUnscaled;
         saved.bValid = false;
 
@@ -164,7 +175,7 @@ void OnMY_CWorldScan_ScanWorld_Pre(CVector2D* pVec, int iValue, void(__cdecl* fu
     for (uint i = 1; i < 5; i++)
     {
         CVector2D vecDiff = pVec[i] - vecOrigin;
-        vecDiff *= LOW_LOD_DRAW_DISTANCE_SCALE * 2;
+        vecDiff *= g_fScanScale;
         pVec[i] = vecDiff + vecOrigin;
     }
 }
@@ -368,8 +379,60 @@ second:
 // Enable/disable hooks programmatically
 //
 ////////////////////////////////////////////////
+static void OnMY_TimeCycleFarClip()
+{
+    if (g_bFarDraw && *reinterpret_cast<BYTE*>(0x55FCC8) != 0xDD && *reinterpret_cast<DWORD*>(0xB72914) == 0)
+        *reinterpret_cast<float*>(0xB7C4F0) *= 2.0f;
+}
+
+#define HOOKPOS_TimeCycleFarClip  0x561468
+#define HOOKSIZE_TimeCycleFarClip 6
+DWORD                        RETURN_TimeCycleFarClip = 0x56146E;
+static void _declspec(naked) HOOK_TimeCycleFarClip()
+{
+    __asm
+    {
+        pushfd
+        pushad
+        mov     ebx, esp
+        sub     esp, 528
+        and     esp, 0FFFFFFF0h
+        fxsave  [esp]
+        fninit
+        call    OnMY_TimeCycleFarClip
+        fxrstor [esp]
+        mov     esp, ebx
+        popad
+        popfd
+        fild    dword ptr ds:[0xBA6784]
+        jmp     RETURN_TimeCycleFarClip
+    }
+}
+
+void CMultiplayerSA::SetFarDrawDistance(bool bEnabled, float fNormalDistance)
+{
+    static bool bHooked = false;
+    if (bEnabled && !bHooked)
+    {
+        bHooked = true;
+        HookInstall(HOOKPOS_TimeCycleFarClip, (DWORD)HOOK_TimeCycleFarClip, HOOKSIZE_TimeCycleFarClip);
+    }
+    g_bFarDraw = bEnabled;
+    g_fNormalScale = bEnabled ? std::max(1.0f, fNormalDistance / 300.0f) : 1.0f;
+    SetLODSystemEnabled(g_bLowLodRequested);
+}
+
 void CMultiplayerSA::SetLODSystemEnabled(bool bEnable)
 {
+    g_bLowLodRequested = bEnable;
+    g_fScanScale = std::max(bEnable ? LOW_LOD_DRAW_DISTANCE_SCALE * 2.0f : 1.0f, g_fNormalScale);
+    bEnable = bEnable || g_bFarDraw;
+
+    static constexpr DWORD distanceOperands[] = {0x5545E8, 0x554602, 0x55462C};
+    g_fVisibilityDistance = 300.0f;
+    for (DWORD operand : distanceOperands)
+        MemPut<DWORD>(operand, bEnable ? reinterpret_cast<DWORD>(&g_fVisibilityDistance) : 0x858FD8);
+
     // Switch
     if (m_bEnabledLODSystem == bEnable)
         return;

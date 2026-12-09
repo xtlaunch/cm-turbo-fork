@@ -288,4 +288,8 @@ public:
 
     virtual bool SetBuildingPoolSize(size_t size) = 0;
 
+    virtual float SetFarDrawDistance(bool bEnabled) = 0;
+    virtual void         SetVehicleMaterialMerge(bool bEnabled) = 0;
+    virtual unsigned int GetVehicleMaterialMergeCount() = 0;
+
 };

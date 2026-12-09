@@ -557,8 +557,7 @@ public:
         SFrameStats                  FrameStats;
     };
 
-    SD3DDeviceState                                             DeviceState;
-    std::map<IDirect3DVertexDeclaration9*, SD3DVertexDeclState> m_VertexDeclMap;
+    SD3DDeviceState DeviceState;
 
     // Debugging
     void SetCallType(SCallState::eD3DCallType callType, std::initializer_list<int> args = {});

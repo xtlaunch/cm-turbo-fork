@@ -41,6 +41,14 @@ public:
     virtual ~CDownloadableResource();
 
     static void BeginChecksumBatch();
+    static void SetDeferChecksum(bool bDefer);
+    static int64_t ChecksumBudgetLeftMs();
+    static void    AddChecksumTimeMs(int64_t iMs);
+    void           SetClientChecksum(const CChecksum& checksum)
+    {
+        m_LastClientChecksum = checksum;
+        m_bClientChecksumVerified = true;
+    }
     static void EndChecksumBatch();
 
     bool DoesClientAndServerChecksumMatch();

@@ -287,7 +287,12 @@ void CClientVariables::LoadDefaults()
     DEFAULT("console_pos", CVector2D(0, 0));                   // console position
     DEFAULT("console_size", CVector2D(200, 200));              // console size
     DEFAULT("serverbrowser_size", CVector2D(720.0f, 495.0f));  // serverbrowser size
-    DEFAULT("fps_limit", 100);                                 // frame limiter
+    DEFAULT("fps_limit", 300);                                 // frame limiter
+    if (!Exists("cml_fps300"))
+    {
+        Set("fps_limit", 300);
+        Set("cml_fps300", true);
+    }
     DEFAULT("chat_font", 2);                                   // chatbox font type
     DEFAULT("chat_lines", 10);                                 // chatbox lines
     DEFAULT("chat_color", CColor(0, 0, 0, 0));                 // chatbox background color
@@ -336,7 +341,36 @@ void CClientVariables::LoadDefaults()
     DEFAULT("heat_haze", 1);                                                // Enable heat haze
     DEFAULT("tyre_smoke_enabled", 1);                                       // Enable tyre smoke
     DEFAULT("high_detail_vehicles", 0);                                     // Disable rendering high detail vehicles all the time
-    DEFAULT("high_detail_peds", 0);                                         // Disable rendering high detail peds all the time
+    DEFAULT("high_detail_peds", 0);
+    DEFAULT("cml_far_draw", false);
+    DEFAULT("cml_veh_opt", true);                                         // Disable rendering high detail peds all the time
+    DEFAULT("cml_fsr", 0);
+    DEFAULT("cml_weak", false);
+    DEFAULT("cml_low_latency", false);
+    DEFAULT("cml_mouse_veh", 100);
+    DEFAULT("cml_mouse_aim", 100);
+    DEFAULT("cml_vibra", true);
+    DEFAULT("cml_fxaa", false);
+    DEFAULT("cml_cvd", 0);
+    DEFAULT("cml_tex", 0);
+    DEFAULT("cml_auto_draw", true);
+    DEFAULT("cml_more_objects", false);
+    DEFAULT("cml_bg_fps", true);
+    DEFAULT("cml_look", false);
+    DEFAULT("cml_look_bloom", 40);
+    DEFAULT("cml_look_vib", 50);
+    DEFAULT("cml_menu_sfx", 0.5f);
+    DEFAULT("cml_vol_radio", -1.0f);
+    DEFAULT("cml_vol_sfx", -1.0f);
+    DEFAULT("cml_perf_sched", true);
+    DEFAULT("cml_favs", _S(""));
+    DEFAULT("cml_recent", _S(""));
+    DEFAULT("cml_manual", _S(""));
+    DEFAULT("cml_monitor", -1);
+    DEFAULT("cml_favs_local", _S(""));
+    DEFAULT("cml_sync_uid", _S(""));
+    DEFAULT("cml_list_filter", _S(""));
+    DEFAULT("cml_playtime", _S(""));
     DEFAULT("blur", 1);                                                     // Enable blur
     DEFAULT("corona_reflections", 0);                                       // Disable corona rain reflections
     DEFAULT("dynamic_ped_shadows", 0);                                      // Disable dynamic ped shadows
@@ -383,15 +417,20 @@ void CClientVariables::LoadDefaults()
     DEFAULT("allow_discord_rpc", true);                  // Enable Discord Rich Presence
     DEFAULT("discord_rpc_share_data", false);            // Consistent Rich Presence data sharing
     DEFAULT("discord_rpc_share_data_firsttime", false);  // Display the user data sharing consent dialog box - for the first time
+    DEFAULT("browser_max_fps", 60);
+    DEFAULT("browser_dirty_copy", true);
     DEFAULT("browser_enable_gpu", true);                 // Enable GPU in CEF? (allows stuff like WebGL to function)
+    DEFAULT("browser_gpu_panels", true);
     DEFAULT("process_cpu_affinity", true);               // Set CPU 0 affinity to improve game performance and fix the known issue in single-threaded games
     DEFAULT("ask_before_disconnect", true);              // Ask before disconnecting from a server
     DEFAULT("allow_steam_client", false);                // Allow connecting with the local Steam client (to set GTA:SA ingame status)
 
     if (!Exists("locale"))
+        Set("locale", _S("pl_PL"));
+    if (!Exists("cml_lang_pl"))
     {
-        SString strLangCode = GetApplicationSetting("locale");
-        Set("locale", !strLangCode.empty() ? strLangCode : _S("en_US"));
+        Set("locale", _S("pl_PL"));
+        Set("cml_lang_pl", true);
     }
 
     // Set default resolution to native resolution

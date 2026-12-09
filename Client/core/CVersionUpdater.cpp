@@ -564,6 +564,9 @@ void CVersionUpdater::DoPulse()
 ///////////////////////////////////////////////////////////////
 void CVersionUpdater::InitiateUpdate(const SString& strType, const SString& strData, const SString& strHost)
 {
+#ifdef CML_LOCAL_FORK
+    return;
+#endif
     if (strType == "Mandatory")
     {
         CCore::GetSingleton().RemoveMessageBox();
@@ -603,6 +606,9 @@ bool CVersionUpdater::IsOptionalUpdateInfoRequired(const SString& strHost)
 ///////////////////////////////////////////////////////////////
 void CVersionUpdater::InitiateDataFilesFix()
 {
+#ifdef CML_LOCAL_FORK
+    return;
+#endif
     RunProgram(EUpdaterProgramType::ServerSaysDataFilesWrong);
 }
 
@@ -615,6 +621,10 @@ void CVersionUpdater::InitiateDataFilesFix()
 ///////////////////////////////////////////////////////////////
 void CVersionUpdater::InitiateManualCheck()
 {
+#ifdef CML_LOCAL_FORK
+    CCore::GetSingleton().ShowMessageBox("Aktualizacje", "Ten klient aktualizuje CM Launcher.", MB_BUTTON_OK | MB_ICON_INFO);
+    return;
+#endif
     if (GetQuestionBox().IsVisible())
     {
         // Bring to the front
@@ -652,6 +662,9 @@ void CVersionUpdater::InitiateManualCheck()
 void CVersionUpdater::InitiateSidegradeLaunch(const SString& strVersion, const SString& strIp, ushort usPort, const SString& strName,
                                               const SString& strPassword)
 {
+#ifdef CML_LOCAL_FORK
+    return;
+#endif
     RunProgram(EUpdaterProgramType::SidegradeLaunch);
 
     m_strSidegradeVersion = strVersion;
@@ -987,6 +1000,10 @@ void CVersionUpdater::OnPossibleConfigProblem()
 ///////////////////////////////////////////////////////////////
 void CVersionUpdater::RunProgram(EUpdaterProgramType strProgramName)
 {
+#ifdef CML_LOCAL_FORK
+    if (strProgramName != EUpdaterProgramType::MasterFetch)
+        return;
+#endif
     assert(IsMainThread());
     OutputDebugLine(SString("[Updater] RunProgram %d", strProgramName));
 

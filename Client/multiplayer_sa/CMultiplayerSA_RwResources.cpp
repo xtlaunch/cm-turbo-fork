@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <CmlProbe.h>
 #include <cstddef>
 
 namespace
@@ -83,7 +84,7 @@ void OnMY_RwTextureDestroy(RwTexture* pTexture, DWORD calledFrom)
     if (!pTexture)
         return;
 
-    if (SharedUtil::IsReadablePointer(pTexture, kTextureRefsReadableSize))
+    if (CmlProbeReadable(pTexture, kTextureRefsReadableSize))
     {
         if (pTexture->refs == 1 && ms_Stats.uiTextures > 0)
             ms_Stats.uiTextures--;
@@ -246,7 +247,7 @@ void OnMY_RwGeometryDestroy(DWORD calledFrom, RwGeometry* pGeometry)
     if (!pGeometry)
         return;
 
-    if (SharedUtil::IsReadablePointer(pGeometry, kGeometryRefsReadableSize))
+    if (CmlProbeReadable(pGeometry, kGeometryRefsReadableSize))
     {
         if (pGeometry->refs == 1 && ms_Stats.uiGeometries > 0)
             ms_Stats.uiGeometries--;

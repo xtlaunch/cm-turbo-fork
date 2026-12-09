@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "../CCmlMenuWeb.h"
 
 using namespace std;
 
@@ -274,11 +275,21 @@ void CServerInfo::Hide()
 
 void CServerInfo::Show(eWindowType WindowType)
 {
-    Show(WindowType, g_pCore->GetConnectManager()->m_strLastHost.c_str(), g_pCore->GetConnectManager()->m_usLastPort, "");
+    CConnectManager* pConnect = g_pCore->GetConnectManager();
+    Show(WindowType, pConnect->m_strLastHost.c_str(), pConnect->m_usLastPort, WindowType == eWindowTypes::SERVER_INFO_PASSWORD ? pConnect->m_strLastPassword.c_str() : "");
 }
 
 void CServerInfo::Show(eWindowType WindowType, const char* szHost, unsigned short usPort, const char* szPassword, CServerListItem* pInitialServerListItem)
 {
+    if (WindowType == eWindowTypes::SERVER_INFO_PASSWORD && szHost && szHost[0] && usPort &&
+        CCmlMenuWeb::ShowPassword(szHost, usPort, szPassword && szPassword[0]))
+    {
+        CCore::GetSingleton().RemoveMessageBox();
+        if (m_pWindow)
+            m_pWindow->SetVisible(false);
+        return;
+    }
+
     m_pWindow->SetZOrderingEnabled(true);
     m_pWindow->SetVisible(true);
     m_pWindow->BringToFront();

@@ -112,6 +112,60 @@ void OnMY_CEntity_Render_Post()
     }
 }
 
+int FilterEntityRenderFault(const EXCEPTION_POINTERS* pInfo, CEntitySAInterface* pEntity)
+{
+    constexpr int MAX_FAULTS = 50;
+    static int    iFaults = 0;
+
+    const EXCEPTION_RECORD* pRecord = pInfo->ExceptionRecord;
+    if (pRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || pRecord->NumberParameters < 2 || pRecord->ExceptionInformation[0] != EXCEPTION_EXECUTE_FAULT)
+        return EXCEPTION_CONTINUE_SEARCH;
+    if (pInfo->ContextRecord->Eip >= 0x10000 || pRecord->ExceptionInformation[1] >= 0x10000)
+        return EXCEPTION_CONTINUE_SEARCH;
+    HMODULE hModule = nullptr;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(pInfo->ContextRecord->Eip), &hModule))
+        return EXCEPTION_CONTINUE_SEARCH;
+    if (++iFaults > MAX_FAULTS)
+        return EXCEPTION_CONTINUE_SEARCH;
+    if (iFaults <= 3)
+        WriteDebugEvent(SString("Entity render fault: model %d type %d eip %08x ecx %08x esi %08x edi %08x esp %08x", pEntity->m_nModelIndex,
+                                static_cast<int>(pEntity->nType), pInfo->ContextRecord->Eip, pInfo->ContextRecord->Ecx, pInfo->ContextRecord->Esi,
+                                pInfo->ContextRecord->Edi, pInfo->ContextRecord->Esp));
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+void InnerEntityRender(CEntitySAInterface* pEntity);
+
+namespace
+{
+    constexpr unsigned char CML_MODEL_FAULT_LIMIT = 3;
+    unsigned char           g_ucCmlModelFaults[65536] = {};
+
+    void CmlOnEntityRenderFault(CEntitySAInterface* pEntity)
+    {
+        unsigned char& ucFaults = g_ucCmlModelFaults[pEntity->m_nModelIndex];
+        if (ucFaults < CML_MODEL_FAULT_LIMIT && ++ucFaults == CML_MODEL_FAULT_LIMIT)
+            WriteDebugEvent(SString("Entity render fault: model %d pominiety w rysowaniu", pEntity->m_nModelIndex));
+    }
+}
+
+void _cdecl RenderEntityGuarded(CEntitySAInterface* pEntity)
+{
+    __try
+    {
+        if (g_ucCmlModelFaults[pEntity->m_nModelIndex] < CML_MODEL_FAULT_LIMIT)
+            InnerEntityRender(pEntity);
+    }
+    __except (FilterEntityRenderFault(GetExceptionInformation(), pEntity))
+    {
+        pEntity->bImBeingRendered = false;
+        CmlOnEntityRenderFault(pEntity);
+        if (g_pCore)
+            g_pCore->CmlSaved("rysowanie", pEntity->m_nModelIndex);
+    }
+}
+
 // Hook info
 #define HOOKPOS_CEntity_Render  0x534310
 #define HOOKSIZE_CEntity_Render 6
@@ -127,14 +181,24 @@ void _declspec(naked) HOOK_CEntity_Render()
         add     esp, 4*1
         popad
 
-        call inner
+        push    ecx
+        call    RenderEntityGuarded
+        add     esp, 4*1
 
         pushad
         call    OnMY_CEntity_Render_Post
         popad
         retn
+    }
+    // clang-format on
+}
 
-inner:
+void _declspec(naked) InnerEntityRender(CEntitySAInterface* pEntity)
+{
+    // clang-format off
+    __asm
+    {
+        mov     ecx,[esp+4]
         push    ecx
         push    esi
         mov     esi,ecx

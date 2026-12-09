@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "CCmlFrameProf.h"
 #include "CProxyDirect3DVertexBuffer.h"
 #include "CAdditionalVertexStreamManager.h"
 #include "CVertexStreamBoundingBoxManager.h"
@@ -27,6 +28,7 @@ CProxyDirect3DVertexBuffer::CProxyDirect3DVertexBuffer(IDirect3DDevice9* InD3DDe
                                                        D3DPOOL Pool)
     : m_pStats(Usage & D3DUSAGE_DYNAMIC ? &g_StaticMemoryState.DynamicVertexBuffer : &g_StaticMemoryState.StaticVertexBuffer)
 {
+    ms_pVTable = *reinterpret_cast<void**>(static_cast<IDirect3DVertexBuffer9*>(this));
     m_pOriginal = pOriginal;
     m_iMemUsed = Length;
     m_dwUsage = Usage;
@@ -113,6 +115,7 @@ ULONG CProxyDirect3DVertexBuffer::Release()
 /////////////////////////////////////////////////////////////
 HRESULT CProxyDirect3DVertexBuffer::Lock(UINT OffsetToLock, UINT SizeToLock, void** ppbData, DWORD Flags)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     if (m_pStats)
         m_pStats->iLockedCount++;
 
@@ -310,6 +313,7 @@ HRESULT CProxyDirect3DVertexBuffer::Lock(UINT OffsetToLock, UINT SizeToLock, voi
 /////////////////////////////////////////////////////////////
 HRESULT CProxyDirect3DVertexBuffer::Unlock()
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     SharedUtil::CAutoCSLock fallbackGuard(m_fallbackCS);
 
     if (!m_bFallbackActive)

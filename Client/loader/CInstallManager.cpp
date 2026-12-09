@@ -87,6 +87,9 @@ namespace
         SetApplicationSetting("os-version", SString("%d.%d", GetOSVersion().dwMajor, GetOSVersion().dwMinor));
         SetApplicationSetting("real-os-version", SString("%d.%d", GetRealOSVersion().dwMajor, GetRealOSVersion().dwMinor));
         SetApplicationSetting("is-admin", IsUserAdmin() ? "1" : "0");
+        const int iLastIp = GetApplicationSettingInt("last-server-ip");
+        SetApplicationSettingInt("cml-rejoin-ip", iLastIp > 1 ? iLastIp : 0);
+        SetApplicationSettingInt("cml-rejoin-port", iLastIp > 1 ? GetApplicationSettingInt("last-server-port") : 0);
         SetApplicationSettingInt("last-server-ip", 0);
         SetApplicationSetting("real-os-build", SString("%d", GetRealOSVersion().dwBuild));
     }
@@ -510,6 +513,19 @@ SString CInstallManager::_ChangeFromAdmin()
 // Called when: Launcher starts with "install_stage=crashed" argument
 // See: CCrashDumpWriter::RunErrorTool() which launches us
 // ============================================================================
+void CInstallManager::CmlQueueRejoin()
+{
+    const DWORD uiIp = static_cast<DWORD>(GetApplicationSettingInt("cml-rejoin-ip"));
+    const int   iPort = GetApplicationSettingInt("cml-rejoin-port");
+    SetApplicationSettingInt("cml-rejoin-ip", 0);
+    if (uiIp <= 1 || iPort <= 0 || iPort > 65535)
+        return;
+    const SString strUri("mtasa://%u.%u.%u.%u:%d", uiIp & 0xFF, (uiIp >> 8) & 0xFF, (uiIp >> 16) & 0xFF, (uiIp >> 24) & 0xFF, iPort);
+    m_pSequencer->SetVariable("_argc", 1);
+    m_pSequencer->SetVariable("_arg_0", strUri);
+    AddReportLog(7209, SString("CM Turbo: po crashu powrot na %s", *strUri));
+}
+
 SString CInstallManager::_ShowCrashFailDialog()
 {
     WriteDebugEvent("[7208] CInstallManager - _ShowCrashFailDialog called");
@@ -572,8 +588,11 @@ SString CInstallManager::_ShowCrashFailDialog()
     if (debuggerCapturePending)
     {
         AddReportLog(7205, "Crash dialog shown with debugger capture pending - proceeding to launch regardless of user choice");
-        return "ok";
+        strResult = "ok";
     }
+
+    if (strResult == "ok")
+        CmlQueueRejoin();
 
     return strResult;
 }
@@ -692,7 +711,7 @@ SString CInstallManager::_CheckForWerCrash()
             SYSTEMTIME st{};
             GetLocalTime(&st);
 
-            const auto strMTAVersionFull = SString("%s.%s", MTA_DM_BUILDTAG_LONG, *GetApplicationSetting("mta-version-ext").SplitRight(".", nullptr, -2));
+            const auto strVersionText = GetTurboVersionText();
 
             const SString crashReason = SString(
                 "Security Exception - %s (0x%08X) detected.\n"
@@ -704,7 +723,7 @@ SString CInstallManager::_CheckForWerCrash()
                 exceptionName, exceptionCode, moduleName.c_str(), moduleOffset, idaAddressStr.c_str(), ExtractFilename(usedDumpPath).c_str());
 
             SString coreLogEntry;
-            coreLogEntry += SString("Version = %s\n", strMTAVersionFull.c_str());
+            coreLogEntry += SString("Version = %s\n", strVersionText.c_str());
             coreLogEntry += SString("Time = %04d-%02d-%02d %02d:%02d:%02d\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
             coreLogEntry += SString("Module = %s\n", moduleName.c_str());
             coreLogEntry += SString("Code = 0x%08X (%s)\n", exceptionCode, exceptionName);
@@ -844,7 +863,7 @@ SString CInstallManager::_CheckForWerCrash()
                 SYSTEMTIME st{};
                 GetLocalTime(&st);
 
-                const auto strMTAVersionFull = SString("%s.%s", MTA_DM_BUILDTAG_LONG, *GetApplicationSetting("mta-version-ext").SplitRight(".", nullptr, -2));
+                const auto strVersionText = GetTurboVersionText();
 
                 const SString crashReason = SString(
                     "Security Exception - %s (0x%08X) detected.\n"
@@ -856,7 +875,7 @@ SString CInstallManager::_CheckForWerCrash()
                     exceptionName, exceptionCode, moduleName.c_str(), moduleOffset, idaAddressStr.c_str(), ExtractFilename(usedDumpPath).c_str());
 
                 SString coreLogEntry;
-                coreLogEntry += SString("Version = %s\n", strMTAVersionFull.c_str());
+                coreLogEntry += SString("Version = %s\n", strVersionText.c_str());
                 coreLogEntry += SString("Time = %04d-%02d-%02d %02d:%02d:%02d\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
                 coreLogEntry += SString("Module = %s\n", moduleName.c_str());
                 coreLogEntry += SString("Code = 0x%08X (%s)\n", exceptionCode, exceptionName);
@@ -976,10 +995,10 @@ SString CInstallManager::_CheckForWerCrash()
     SYSTEMTIME st{};
     GetLocalTime(&st);
 
-    const auto strMTAVersionFull = SString("%s.%s", MTA_DM_BUILDTAG_LONG, *GetApplicationSetting("mta-version-ext").SplitRight(".", nullptr, -2));
+    const auto strVersionText = GetTurboVersionText();
 
     SString coreLogEntry;
-    coreLogEntry += SString("Version = %s\n", strMTAVersionFull.c_str());
+    coreLogEntry += SString("Version = %s\n", strVersionText.c_str());
     coreLogEntry += SString("Time = %04d-%02d-%02d %02d:%02d:%02d\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
     coreLogEntry += SString("Module = %s\n", werInfo.moduleName.empty() ? "unknown" : werInfo.moduleName.c_str());
     coreLogEntry += SString("Code = 0x%08X (%s)\n", werInfo.exceptionCode, exceptionName);
@@ -1383,10 +1402,26 @@ SString CInstallManager::_ProcessGtaDllCheck()
 // Make sure gta exe is the correct version
 //
 //////////////////////////////////////////////////////////
+static SString CmlGtaExeSignature(const fs::path& gtaExePath)
+{
+    WIN32_FILE_ATTRIBUTE_DATA fad = {};
+    const SString             strMd5 = GetApplicationSetting("gta-exe-md5");
+    if (strMd5.empty() || !GetFileAttributesExW(gtaExePath.wstring().c_str(), GetFileExInfoStandard, &fad))
+        return "";
+    return SString("%lu:%lu:%lu:%lu:%d:%d:%s", fad.nFileSizeHigh, fad.nFileSizeLow, fad.ftLastWriteTime.dwHighDateTime, fad.ftLastWriteTime.dwLowDateTime,
+                   GetApplicationSettingInt("aero-enabled"), GetApplicationSettingInt("nvhacks", "optimus-export-enablement"), *strMd5);
+}
+
 SString CInstallManager::_ProcessGtaVersionCheck()
 {
     const fs::path gtaExePath = GetGameExecutablePath();
     const bool     isAdmin = IsUserAdmin();
+
+    {
+        const SString strSig = CmlGtaExeSignature(gtaExePath);
+        if (!strSig.empty() && GetApplicationSetting("cml-gta-exe-sig") == strSig)
+            return "ok";
+    }
 
     GameExecutablePatcher patcher{gtaExePath};
     FileGenerator         gtasa{};
@@ -1477,6 +1512,7 @@ SString CInstallManager::_ProcessGtaVersionCheck()
     }
 
     SetApplicationSetting("gta-exe-md5", patcher.GenerateMD5());
+    SetApplicationSetting("cml-gta-exe-sig", CmlGtaExeSignature(gtaExePath));
     return "ok";
 }
 
@@ -1512,6 +1548,9 @@ SString CInstallManager::_ProcessLayoutChecks()
         SString strMTADataPath = i ? GetMTADataPathCommon() : GetMTADataPath();
 
         if (!DirectoryExists(strMTADataPath))
+            MkDir(strMTADataPath);
+
+        if (!DirectoryExists(strMTADataPath))
             ShowLayoutError("[Data directory not present]");  // Can't find directory
 
         SString strTestFilePath = PathJoin(strMTADataPath, "testdir", "testfile.txt");
@@ -1527,7 +1566,7 @@ SString CInstallManager::_ProcessLayoutChecks()
         RemoveDirectory(ExtractPath(strTestFilePath));
     }
 
-#if MTASA_VERSION_TYPE != VERSION_TYPE_CUSTOM
+#if MTASA_VERSION_TYPE != VERSION_TYPE_CUSTOM && !defined(CML_LOCAL_FORK)
     // Check reg key exists
     {
         if (GetRegistryValue("", "Last Install Location").empty())
@@ -1736,6 +1775,7 @@ SString CInstallManager::_ProcessLangFileChecks()
 //////////////////////////////////////////////////////////
 SString CInstallManager::_ProcessServiceChecks()
 {
+#if !defined(CML_LOCAL_FORK)
     if (!CheckService(CHECK_SERVICE_PRE_GAME))
     {
         if (!IsNativeArm64Host() && !IsUserAdmin())
@@ -1744,6 +1784,7 @@ SString CInstallManager::_ProcessServiceChecks()
             return "fail";
         }
     }
+#endif
     return "ok";
 }
 

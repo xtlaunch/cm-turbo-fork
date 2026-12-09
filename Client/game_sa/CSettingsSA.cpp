@@ -878,6 +878,11 @@ void CSettingsSA::SetValidVideoMode()
         iAdapterIndex = 0;
     }
 
+    int iCmlMonitor = -1;
+    g_pCore->GetCVars()->Get("cml_monitor", iCmlMonitor);
+    if (iCmlMonitor >= 0)
+        iAdapterIndex = iCmlMonitor;
+
     // Set adapter
     if ((uint)iAdapterIndex >= GetNumAdapters())
         iAdapterIndex = 0;
@@ -940,23 +945,8 @@ void CSettingsSA::SetValidVideoMode()
 //////////////////////////////////////////////////////////////////////////////////////////
 int CSettingsSA::OnSelectDevice()
 {
-    if (GetNumAdapters() > 1 && g_pCore->GetDeviceSelectionEnabled())
-    {
-        // Show device selection
-        return 1;
-    }
-
     SetValidVideoMode();
-
-    if (GetNumAdapters() > 1)
-    {
-        // Hide device selection
-        return 2;
-    }
-    else
-    {
-        return 0;
-    }
+    return GetNumAdapters() > 1 ? 2 : 0;
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////

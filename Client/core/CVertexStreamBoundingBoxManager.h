@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "CBox.h"
+#include <unordered_map>
 
 //
 //  Used to track blocks of vertices in a vertex buffer
@@ -23,7 +24,7 @@ class CRangeBoundsMap
         CBox box;
     };
 
-    std::map<uint64, SItem> itemMap;
+    std::unordered_map<uint64, SItem> itemMap;
 
     uint64 MakeKey(uint64 uiStart, uint64 uiLength) const { return uiStart << 32 | uiLength; }
 
@@ -32,29 +33,28 @@ public:
     {
         const uint64 key = MakeKey(uiStart, uiLength);
         SItem        item = {uiStart, uiLength, boundingBox};
-        MapSet(itemMap, key, item);
+        itemMap[key] = item;
     }
 
     bool IsRangeSet(const uint uiStart, const uint uiLength, CBox& outBoundingBox) const
     {
         const uint64 key = MakeKey(uiStart, uiLength);
-        if (const SItem* pItem = MapFind(itemMap, key))
-        {
-            outBoundingBox = pItem->box;
-            return true;
-        }
-        return false;
+        const auto iter = itemMap.find(key);
+        if (iter == itemMap.end())
+            return false;
+        outBoundingBox = iter->second.box;
+        return true;
     }
 
     void UnsetRange(const uint uiStart, const uint uiLength)
     {
-        for (std::map<uint64, SItem>::iterator iter = itemMap.begin(); iter != itemMap.end();)
+        for (auto iter = itemMap.begin(); iter != itemMap.end();)
         {
             const SItem& item = iter->second;
 
             // Detect overlap of the ranges
             if ((uiStart + uiLength >= item.uiStart) && (item.uiStart + item.uiLength > uiStart))
-                itemMap.erase(iter++);
+                iter = itemMap.erase(iter);
             else
                 ++iter;
         }
@@ -138,7 +138,8 @@ public:
     static void                             DestroySingleton();
 
 protected:
-    float CalcDistanceSq(const SCurrentStateInfo2& state, const CBox& boundingBox);
+    float CalcDistanceSq(const CBox& boundingBox);
+    bool  GetCachedBoundingBox(INT BaseVertexIndex, UINT MinVertexIndex, UINT NumVertices, CBox& outBoundingBox);
     bool  CheckCanDoThis(SCurrentStateInfo2& state);
     bool  GetVertexStreamBoundingBox(SCurrentStateInfo2& state, CBox& outBoundingBox);
     bool  ComputeVertexStreamBoundingBox(SCurrentStateInfo2& state, uint ReadOffsetStart, uint ReadSize, CBox& outBoundingBox);
@@ -147,6 +148,9 @@ protected:
     SStreamBoundsInfo* CreateStreamBoundsInfo(const SCurrentStateInfo2& state);
 
     IDirect3DDevice9*                       m_pDevice;
-    std::map<void*, SStreamBoundsInfo>      m_StreamBoundsInfoMap;
+    std::unordered_map<void*, SStreamBoundsInfo> m_StreamBoundsInfoMap;
+    D3DXMATRIX                              m_matLastView;
+    CVector                                 m_vecLastCamPos;
+    bool                                    m_bLastViewValid = false;
     static CVertexStreamBoundingBoxManager* ms_Singleton;
 };

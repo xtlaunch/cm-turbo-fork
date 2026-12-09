@@ -52,6 +52,8 @@ public:
     virtual void           GetDxStatus(SDxStatus& outStatus);
     virtual CEffectCloner* GetEffectCloner() { return m_pEffectCloner; }
     virtual void           PreDrawWorld();
+    void                   FinishWorldUpscale(bool bDraw);
+    bool                   IsDefaultSizedTarget(IDirect3DSurface9* pSurface);
     virtual void           SetDepthBufferFormat(ERenderFormat depthBufferFormat) { m_depthBufferFormat = depthBufferFormat; }
     virtual ERenderFormat  GetDepthBufferFormat() { return m_depthBufferFormat; }
     virtual void           SaveReadableDepthBuffer();

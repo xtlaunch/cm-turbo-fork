@@ -10,6 +10,99 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "CmlJoinTimer.h"
+#include <atomic>
+
+namespace
+{
+    struct SCmlJoinStats
+    {
+        unsigned long ulJoin = 0;
+        unsigned int  uiFiles = 0;
+        uint64_t      ullBytes = 0;
+        uint64_t      ullMs = 0;
+        unsigned int  uiSkipped = 0;
+    };
+    SCmlJoinStats g_CmlJoinStats;
+
+    SCmlJoinStats& CmlJoinStats()
+    {
+        const unsigned long ulJoin = CmlJoinT0();
+        if (g_CmlJoinStats.ulJoin != ulJoin)
+        {
+            g_CmlJoinStats = SCmlJoinStats();
+            g_CmlJoinStats.ulJoin = ulJoin;
+            if (ulJoin)
+                CmlJoinMark("pierwszy zasob");
+        }
+        return g_CmlJoinStats;
+    }
+
+    void CmlParallelChecksums(const std::vector<CDownloadableResource*>& files)
+    {
+        if (files.empty())
+            return;
+        g_pCore->CmlDiskWait(true);
+        const int64_t iBudget = CDownloadableResource::ChecksumBudgetLeftMs();
+        const auto    tStart = std::chrono::steady_clock::now();
+        std::vector<SString>   names;
+        names.reserve(files.size());
+        for (CDownloadableResource* p : files)
+        {
+            const SString strFileName = p->GetName();
+            names.push_back(strFileName);
+        }
+        std::vector<CChecksum> sums(files.size());
+        std::vector<char>      done(files.size(), 0);
+        std::atomic<size_t>    next{0};
+        auto                   work = [&]() {
+            for (;;)
+            {
+                if (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - tStart).count() >= iBudget)
+                    return;
+                const size_t i = next.fetch_add(1);
+                if (i >= names.size())
+                    return;
+                sums[i] = CChecksum::GenerateJoinChecksumFromFileUnsafe(names[i]);
+                done[i] = 1;
+            }
+        };
+        unsigned int uiThreads = std::thread::hardware_concurrency();
+        uiThreads = std::max(1u, std::min(uiThreads, 8u));
+        uiThreads = std::min<unsigned int>(uiThreads, static_cast<unsigned int>(files.size()));
+        std::vector<std::thread> threads;
+        for (unsigned int t = 1; t < uiThreads; t++)
+            threads.emplace_back(work);
+        work();
+        for (std::thread& t : threads)
+            t.join();
+        const int64_t  iMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - tStart).count();
+        SCmlJoinStats& stats = CmlJoinStats();
+        for (size_t i = 0; i < files.size(); i++)
+        {
+            if (done[i])
+            {
+                files[i]->SetClientChecksum(sums[i]);
+                stats.uiFiles++;
+                stats.ullBytes += files[i]->GetDownloadSize();
+            }
+            else
+                stats.uiSkipped++;
+        }
+        stats.ullMs += static_cast<uint64_t>(iMs);
+        CDownloadableResource::AddChecksumTimeMs(iMs);
+        CChecksum::SaveJoinChecksumCache();
+        g_pCore->CmlDiskWait(false);
+        static bool s_bDiskWarned = false;
+        if (!s_bDiskWarned && stats.ullMs >= 4000 && stats.ullBytes * 1000 / stats.ullMs < 8ull * 1048576)
+        {
+            s_bDiskWarned = true;
+            g_pCore->ChatEchoColor("Dysk czyta pliki gry bardzo wolno, więc wejście na serwer potrwa dłużej. Na dysku SSD gra wczytuje się szybciej.", 255, 168, 0);
+            CmlJoinMark(SString("wolny dysk (%llu MB w %llu ms)", stats.ullBytes / 1048576, stats.ullMs));
+        }
+    }
+}
+
 #include <game/CClock.h>
 #include <game/CFireManager.h>
 #include <game/CGarage.h>
@@ -241,6 +334,7 @@ bool CPacketHandler::ProcessPacket(unsigned char ucPacketID, NetBitStreamInterfa
 
 void CPacketHandler::Packet_ServerConnected(NetBitStreamInterface& bitStream)
 {
+    CmlJoinMark("serwer przyjal polaczenie");
     // unsigned char [x]    - server version string
 
     // If we're not "connecting", we shouldn't have received this packet. Unload.
@@ -314,6 +408,7 @@ void CPacketHandler::Packet_ServerConnected(NetBitStreamInterface& bitStream)
 
 void CPacketHandler::Packet_ServerJoined(NetBitStreamInterface& bitStream)
 {
+    CmlJoinMark("dolaczono do gry");
     // ElementID        (2)     - assigned player id
     // unsigned char    (1)     - number of players in the server (including local)
     // ElementID        (2)     - root element id
@@ -1124,6 +1219,12 @@ void CPacketHandler::Packet_PlayerSpawn(NetBitStreamInterface& bitStream)
 
         // Spawn him
         pPlayer->Spawn(vecPosition, fRotation, usPlayerModelID, ucInterior);
+        if (pPlayer->IsLocalPlayer() && CmlJoinT0())
+        {
+            const SCmlJoinStats& stats = g_CmlJoinStats;
+            CmlJoinMark(SString("spawn (sumy: %u plikow, %llu MB, %llu ms, pominiete %u)", stats.uiFiles, stats.ullBytes / 1048576, stats.ullMs, stats.uiSkipped));
+            SetEnvironmentVariableA("CML_J0", nullptr);
+        }
 
         // Set his dimension
         pPlayer->SetDimension(usDimension);
@@ -1149,6 +1250,9 @@ void CPacketHandler::Packet_PlayerSpawn(NetBitStreamInterface& bitStream)
             // Lock the health to full if it's not the local player
             pPlayer->LockHealth(100.0f);
         }
+
+        if (pPlayer->IsLocalPlayer())
+            g_pCore->CmlTrail("odrodzenie");
 
         // Call the onClientPlayerSpawn lua event
         CLuaArguments Arguments;
@@ -1754,6 +1858,9 @@ void CPacketHandler::Packet_Vehicle_InOut(NetBitStreamInterface& bitStream)
                             // Warp him in. Don't do that for local player or syncing ped as he is already sitting inside.
                             pPed->WarpIntoVehicle(pVehicle, ucSeat);
                         }
+
+                        if (pPed->IsLocalPlayer())
+                            g_pCore->CmlTrail("wsiadanie, model", nullptr, pVehicle->GetModel());
 
                         // Reset vehicle in out state
                         pPed->SetVehicleInOutState(VEHICLE_INOUT_NONE);
@@ -2710,6 +2817,15 @@ void CPacketHandler::Packet_PlayerNetworkStatus(NetBitStreamInterface& bitStream
 
 void CPacketHandler::Packet_EntityAdd(NetBitStreamInterface& bitStream)
 {
+    {
+        static unsigned long s_ulEntityJoin = 0;
+        const unsigned long  ulJoin = CmlJoinT0();
+        if (ulJoin && ulJoin != s_ulEntityJoin)
+        {
+            s_ulEntityJoin = ulJoin;
+            CmlJoinMark("pierwsze elementy mapy");
+        }
+    }
     // Ensure big packet progress bar is no longer displayed at this point. (It shouldn't be anyway)
     if (g_pClientGame)
         g_pClientGame->NotifyBigPacketProgress(0, 0);
@@ -5154,6 +5270,22 @@ void CPacketHandler::Packet_ResourceStart(NetBitStreamInterface& bitStream)
         return;
     }
 
+    {
+        bool bBadName = strResourceName.length() > 128 || strResourceName[0] == '.' || strResourceName.back() == '.' || strResourceName.back() == ' ' ||
+                        strResourceName.find("..") != std::string::npos;
+        for (unsigned char c : strResourceName)
+        {
+            if (c < 0x20 || c == 0x7F)
+                bBadName = true;
+        }
+        if (bBadName)
+        {
+            AddReportLog(2082, SString("Bad resource name %s", *SString(strResourceName).Left(64)));
+            RaiseFatalError(15);
+            return;
+        }
+    }
+
     // Resource ID
     unsigned short usResourceID;
     bitStream.Read(usResourceID);
@@ -5187,6 +5319,12 @@ void CPacketHandler::Packet_ResourceStart(NetBitStreamInterface& bitStream)
         bitStream.Read(iDownloadPriorityGroup);
     }
 
+    unsigned int uiStartGeneration = 0;
+    if (bitStream.Can(eBitStreamVersion::OnPlayerResourceStartGeneration))
+    {
+        bitStream.Read(uiStartGeneration);
+    }
+
     // Get the resource entity
     CClientEntity* pResourceEntity = CElementIDs::GetElement(ResourceEntityID);
 
@@ -5203,12 +5341,16 @@ void CPacketHandler::Packet_ResourceStart(NetBitStreamInterface& bitStream)
 
     CResource* pResource = g_pClientGame->m_pResourceManager->Add(usResourceID, szResourceName, pResourceEntity, pResourceDynamicEntity, strMinServerReq,
                                                                   strMinClientReq, bEnableOOP);
+    std::vector<CDownloadableResource*> cmlPendingFiles;
     if (pResource)
     {
         CDownloadableResource::BeginChecksumBatch();
+        CmlJoinStats();
+        CDownloadableResource::SetDeferChecksum(true);
 
         pResource->SetRemainingNoClientCacheScripts(usNoClientCacheScriptCount);
         pResource->SetDownloadPriorityGroup(iDownloadPriorityGroup);
+        pResource->SetStartGeneration(uiStartGeneration);
 
         // Resource Chunk Type (F = Resource File, E = Exported Function)
         unsigned char ucChunkType;
@@ -5276,11 +5418,37 @@ void CPacketHandler::Packet_ResourceStart(NetBitStreamInterface& bitStream)
                         strResFilePathTemp += strChunkData;
                         std::filesystem::path fsResFilePath = std::filesystem::path(strResFilePathTemp).lexically_normal();
                         std::string           strResFilePath = fsResFilePath.string();
+                        std::string strResPathSep = strResPath;
+                        if (strResPathSep.empty() || strResPathSep.back() != static_cast<char>(std::filesystem::path::preferred_separator))
+                            strResPathSep += static_cast<char>(std::filesystem::path::preferred_separator);
+                        std::string strExt = fsResFilePath.extension().string();
+                        std::transform(strExt.begin(), strExt.end(), strExt.begin(), [](unsigned char c) { return static_cast<char>(tolower(c)); });
+                        static const std::array<const char*, 43> arrBlockedExt = {
+                            ".dll", ".exe", ".asi", ".com", ".bat", ".cmd", ".scr", ".cpl", ".ocx", ".sys", ".msi", ".lnk", ".ps1", ".vbs", ".vbe",
+                            ".wsf", ".hta", ".reg", ".pif", ".jar", ".jse", ".wsh", ".url", ".chm", ".msc", ".scf", ".inf", ".cab", ".iso",
+                            ".vhd", ".vhdx", ".appref-ms", ".application", ".appinstaller", ".msix", ".appx", ".library-ms", ".search-ms",
+                            ".settingcontent-ms", ".xll", ".psm1", ".diagcab", ".msp"};
+                        bool bBlockedExt = std::any_of(arrBlockedExt.begin(), arrBlockedExt.end(), [&](const char* e) { return strExt == e; });
+                        for (size_t uiPos = 0; !bBlockedExt && uiPos <= strChunkData.size();)
+                        {
+                            const size_t      uiEnd = strChunkData.find_first_of("/\\", uiPos);
+                            const std::string strPart = strChunkData.substr(uiPos, uiEnd == std::string::npos ? std::string::npos : uiEnd - uiPos);
+                            if (!strPart.empty() && strPart != "." && strPart != ".." && (strPart.back() == '.' || strPart.back() == ' '))
+                                bBlockedExt = true;
+                            if (uiEnd == std::string::npos)
+                                break;
+                            uiPos = uiEnd + 1;
+                        }
                         // check that full file path contains full resource path
-                        if (strResFilePath.rfind(strResPath, 0) != 0)
+                        if (strResFilePath.rfind(strResPathSep, 0) != 0)
                         {
                             bFatalError = true;
                             AddReportLog(2081, SString("Path %s (expected %s)", strResFilePath.c_str(), strResPath.c_str()));
+                        }
+                        else if (bBlockedExt)
+                        {
+                            bFatalError = true;
+                            AddReportLog(2083, SString("Blocked file type %s", *SString(strChunkData).Left(80)));
                         }
                         else
                         {
@@ -5320,39 +5488,16 @@ void CPacketHandler::Packet_ResourceStart(NetBitStreamInterface& bitStream)
                                     break;
                             }
 
-                            // Does the Client and Server checksum differ?
-                            if (pDownloadableResource && !pDownloadableResource->DoesClientAndServerChecksumMatch())
-                            {
-                                const SString strName = pDownloadableResource->GetName();
-
-                                // Delete the file that already exists
-                                FileDelete(strName);
-                                if (FileExists(strName))
-                                {
-                                    SString strMessage("Unable to delete old file %s", *ConformResourcePath(strName));
-                                    g_pClientGame->TellServerSomethingImportant(1009, strMessage);
-                                }
-
-                                // Is it downloadable now?
-                                if (pDownloadableResource->IsAutoDownload())
-                                {
-                                    // Make sure the directory exists
-                                    MakeSureDirExists(strName);
-
-                                    // Queue the file to be downloaded
-                                    g_pClientGame->GetResourceFileDownloadManager()->AddPendingFileDownload(pDownloadableResource);
-                                }
-                            }
+                            if (pDownloadableResource)
+                                cmlPendingFiles.push_back(pDownloadableResource);
                         }
                     }
 
                     break;
             }
 
-            // Does the chunk data exist
             if (szChunkData)
             {
-                // Delete the chunk data
                 delete[] szChunkData;
                 szChunkData = nullptr;
             }
@@ -5360,6 +5505,38 @@ void CPacketHandler::Packet_ResourceStart(NetBitStreamInterface& bitStream)
             if (bFatalError)
             {
                 break;
+            }
+        }
+
+        CDownloadableResource::SetDeferChecksum(false);
+        if (!bFatalError)
+            CmlParallelChecksums(cmlPendingFiles);
+
+        for (CDownloadableResource* pDownloadableResource : cmlPendingFiles)
+        {
+            if (bFatalError)
+                break;
+            if (!pDownloadableResource->DoesClientAndServerChecksumMatch())
+            {
+                const SString strName = pDownloadableResource->GetName();
+
+                // Delete the file that already exists
+                FileDelete(strName);
+                if (FileExists(strName))
+                {
+                    SString strMessage("Unable to delete old file %s", *ConformResourcePath(strName));
+                    g_pClientGame->TellServerSomethingImportant(1009, strMessage);
+                }
+
+                // Is it downloadable now?
+                if (pDownloadableResource->IsAutoDownload())
+                {
+                    // Make sure the directory exists
+                    MakeSureDirExists(strName);
+
+                    // Queue the file to be downloaded
+                    g_pClientGame->GetResourceFileDownloadManager()->AddPendingFileDownload(pDownloadableResource);
+                }
             }
         }
 

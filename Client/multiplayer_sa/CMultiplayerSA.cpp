@@ -20,6 +20,7 @@
 class CEventDamageSAInterface;
 
 extern CCoreInterface* g_pCore;
+#include "CMultiplayerSA_CmlProf.h"
 extern CMultiplayerSA* pMultiplayer;
 
 using namespace std;
@@ -610,8 +611,42 @@ CMultiplayerSA::CMultiplayerSA()
     m_dwLastStaticAnimID = eAnimID::ANIM_ID_WALK;
 }
 
+#define CALL_CAudioHardware_GetTrackInfo 0x4D8FE6
+
+static void* __fastcall HOOK_CAudioHardware_GetTrackInfo(void* pThis, void*, unsigned int uiTrackId)
+{
+    constexpr size_t     TRACK_INFO_SIZE = 0x1F84;
+    static BYTE          s_Info[TRACK_INFO_SIZE];
+    static void*         s_pOwner = nullptr;
+    static unsigned int  s_uiTrackId = 0;
+    static bool          s_bValid = false;
+
+    if (s_bValid && s_pOwner == pThis && s_uiTrackId == uiTrackId)
+    {
+        void* pCopy = ((void*(__cdecl*)(size_t))0x82119A)(TRACK_INFO_SIZE);
+        if (pCopy)
+        {
+            memcpy(pCopy, s_Info, TRACK_INFO_SIZE);
+            return pCopy;
+        }
+    }
+
+    void* pInfo = ((void*(__thiscall*)(void*, unsigned int))0x4E0A70)(pThis, uiTrackId);
+    if (pInfo)
+    {
+        memcpy(s_Info, pInfo, TRACK_INFO_SIZE);
+        s_pOwner = pThis;
+        s_uiTrackId = uiTrackId;
+        s_bValid = true;
+    }
+    return pInfo;
+}
+
 void CMultiplayerSA::InitHooks()
 {
+    MemPut<DWORD>(0x416261, 256 * 12);
+    MemPut<DWORD>(0x41629C, 256 * 12);
+
     InitKeysyncHooks();
     InitShotsyncHooks();
     vehicle_lights_init();
@@ -701,6 +736,7 @@ void CMultiplayerSA::InitHooks()
     HookInstall(HOOKPOS_CHandlingData_isNotFWD, (DWORD)HOOK_isVehDriveTypeNotFWD, 7);
 
     HookInstallCall(CALL_Render3DStuff, (DWORD)HOOK_Render3DStuff);
+    HookInstallCall(CALL_CAudioHardware_GetTrackInfo, (DWORD)HOOK_CAudioHardware_GetTrackInfo);
     HookInstallCall(CALL_VehicleCamUp, (DWORD)HOOK_VehicleCamUp);
     HookInstallCall(CALL_VehicleLookBehindUp, (DWORD)HOOK_VehicleCamUp);
     HookInstallCall(CALL_VehicleLookAsideUp, (DWORD)HOOK_VehicleCamUp);
@@ -981,8 +1017,8 @@ void CMultiplayerSA::InitHooks()
     // Increase VehicleStruct pool size
     MemPut<BYTE>(0x5B8342 + 0, 0x33);            // xor eax, eax
     MemPut<BYTE>(0x5B8342 + 1, 0xC0);
-    MemPut<BYTE>(0x5B8342 + 2, 0xB0);            // mov al, 0xFF
-    MemPut<BYTE>(0x5B8342 + 3, 0xFF);
+    MemPut<BYTE>(0x5B8342 + 2, 0xB4);            // mov ah, 0x04 (1024)
+    MemPut<BYTE>(0x5B8342 + 3, 0x04);
     MemPut<BYTE>(0x5B8342 + 4, 0x8B);            // mov edi, eax
     MemPut<BYTE>(0x5B8342 + 5, 0xF8);
 
@@ -1597,6 +1633,7 @@ void CMultiplayerSA::InitHooks()
     InitHooks_Postprocess();
     InitHooks_Explosions();
     InitHooks_Tasks();
+    InitHooks_CmlProf();
 }
 
 // Used to store copied pointers for explosions in the FxSystem
@@ -2867,10 +2904,18 @@ void _declspec(naked) HOOK_CStreaming_Update_Caller()
     {
         mov     edi, eax
 
+        pushad
+        push    CML_SEC_GTA_STREAM
+        call    CmlProfSecBegin
+        add     esp, 4
+        popad
+
         // Call FUNC_CStreaming_Update
         mov     eax, FUNC_CStreaming_Update
         call    eax
     }
+
+    CmlProfSecEnd();
 
     // We have an entity for streaming?
     if (activeEntityForStreaming)
@@ -3409,7 +3454,9 @@ void _declspec(naked) HOOK_Render3DStuff()
     {
         pushad
     }
+    CmlProfSecBegin(CML_SEC_MTA);
     if (m_pRender3DStuffHandler) m_pRender3DStuffHandler();
+    CmlProfSecEnd();
 
     _asm
     {
@@ -4668,8 +4715,8 @@ bool _cdecl VehicleCamStart(DWORD dwCam, DWORD pVehicleInterface)
     // spherical coords correctly. Of course we restore these after the camera function
     // completes.
     SClientEntity<CVehicleSA>* pVehicleClientEntity = pGameInterface->GetPools()->GetVehicle((DWORD*)pVehicleInterface);
-    CVehicle*                  pVehicle = pVehicleClientEntity ? pVehicleClientEntity->pEntity : nullptr;
-    if (!pVehicle)
+    CVehicleSA*                pVehicle = pVehicleClientEntity ? pVehicleClientEntity->pEntity : nullptr;
+    if (!pVehicle || reinterpret_cast<DWORD>(pVehicle->GetVehicleInterface()) != pVehicleInterface || *reinterpret_cast<DWORD*>(pVehicleInterface) == 0x863C40)
         return false;
 
     CVector vecGravity;
@@ -5051,8 +5098,11 @@ void _declspec(naked) HOOK_CGame_Process()
     }
 
     TIMING_CHECKPOINT("+CWorld_Process");
+    CmlProfSecBegin(CML_SEC_MTA);
     if (m_pPreWorldProcessHandler)
         m_pPreWorldProcessHandler();
+    CmlProfSecEnd();
+    CmlProfSecBegin(CML_SEC_GTA_PHYSICS);
 
     _asm
     {
@@ -5062,7 +5112,10 @@ void _declspec(naked) HOOK_CGame_Process()
         pushad
     }
 
+    CmlProfSecEnd();
+    CmlProfSecBegin(CML_SEC_MTA);
     if (m_pPostWorldProcessHandler) m_pPostWorldProcessHandler();
+    CmlProfSecEnd();
 
     TIMING_CHECKPOINT("-CWorld_Process");
 
@@ -5092,15 +5145,24 @@ void _declspec(naked) HOOK_Idle()
     TIMING_CHECKPOINT("+CGame_Process");
     _asm
     {
+        pushad
+    }
+    CmlProfSecBegin(CML_SEC_GTA_WORLD);
+    _asm
+    {
+        popad
         call    CALL_CGame_Process
         pushad
     }
+    CmlProfSecEnd();
 
     TIMING_CHECKPOINT("-CGame_Process");
 
     TIMING_CHECKPOINT("+Idle");
+    CmlProfSecBegin(CML_SEC_MTA);
     if (m_pIdleHandler)
         HandleIdle();
+    CmlProfSecEnd();
     TIMING_CHECKPOINT("-Idle");
 
     _asm

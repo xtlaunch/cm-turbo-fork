@@ -9,6 +9,7 @@
 #include "StdInc.h"
 #include "CGameSA.h"
 #include "gamesa_renderware.h"
+#include "CTxdPoolSA.h"
 
 extern CGameSA* pGame;
 
@@ -25,6 +26,27 @@ public:
 };
 
 std::map<ushort, CModelTexturesInfo> ms_ModelTexturesInfoMap;
+
+namespace
+{
+    struct SCmlPrivateTxd
+    {
+        ushort usParentTxd;
+        ushort usTxd;
+    };
+    std::map<ushort, SCmlPrivateTxd> ms_CmlPrivateTxd;
+
+    bool CmlPrivateTxdAlive(ushort usTxd)
+    {
+        CTxdPoolSA&                   pool = static_cast<CTxdPoolSA&>(pGame->GetPools()->GetTxdPool());
+        CTextureDictonarySAInterface* pSlot = pool.GetTextureDictonarySlot(usTxd);
+        if (!pSlot || !pSlot->rwTexDictonary)
+            return false;
+        if (pSlot->usUsagesCount < 500)
+            pSlot->usUsagesCount = 1000;
+        return true;
+    }
+}
 
 ////////////////////////////////////////////////////////////////
 //
@@ -130,11 +152,65 @@ bool CRenderWareSA::ModelInfoTXDLoadTextures(SReplacementTextures* pReplacementT
 // Returns true if model was affected.
 //
 ////////////////////////////////////////////////////////////////
+void CRenderWareSA::CmlUsePrivateTxd(ushort usModelId)
+{
+    CModelInfoSA* pModelInfo = dynamic_cast<CModelInfoSA*>(pGame->GetModelInfo(usModelId));
+    if (!pModelInfo || pModelInfo->GetModelType() == eModelInfoType::PED)
+        return;
+    const unsigned int uiParentId = pModelInfo->GetParentID();
+    if (!uiParentId)
+        return;
+    CModelInfoSA* pParentInfo = dynamic_cast<CModelInfoSA*>(pGame->GetModelInfo(uiParentId));
+    if (!pParentInfo)
+        return;
+    const ushort usParentTxd = pParentInfo->GetTextureDictionaryID();
+    if (pModelInfo->GetTextureDictionaryID() != usParentTxd || pModelInfo->IsLoaded())
+        return;
+
+    auto it = ms_CmlPrivateTxd.find(usModelId);
+    if (it != ms_CmlPrivateTxd.end() && it->second.usParentTxd == usParentTxd && CmlPrivateTxdAlive(it->second.usTxd))
+    {
+        pModelInfo->SetTextureDictionaryID(it->second.usTxd);
+        return;
+    }
+
+    if (!GetModelTexturesInfo(static_cast<ushort>(uiParentId)) || !CTxdStore_GetTxd(usParentTxd))
+        return;
+
+    CTxdPoolSA&         pool = static_cast<CTxdPoolSA&>(pGame->GetPools()->GetTxdPool());
+    const std::uint16_t usSlot = pool.GetFreeTextureDictonarySlot();
+    if (usSlot == 0xFFFF)
+        return;
+    std::string strName = SString("cmltxd%u", usModelId);
+    if (pool.AllocateTextureDictonarySlot(usSlot, strName) == static_cast<std::uint32_t>(-1))
+        return;
+    CTextureDictonarySAInterface* pSlot = pool.GetTextureDictonarySlot(usSlot);
+    RwTexDictionary*              pDict = ((RwTexDictionary*(__cdecl*)())0x7F3600)();
+    if (!pSlot || !pDict)
+    {
+        if (pDict)
+            RwTexDictionaryDestroy(pDict);
+        pool.RemoveTextureDictonarySlot(usSlot);
+        return;
+    }
+    pSlot->rwTexDictonary = pDict;
+    pSlot->usParentIndex = usParentTxd;
+    ((void(__cdecl*)(int))0x731D50)(usSlot);
+    pSlot->usUsagesCount = 1000;
+    if (CStreamingInfo* pInfo = pGame->GetStreaming()->GetStreamingInfo(20000 + usSlot))
+        pInfo->loadState = eModelLoadState::LOADSTATE_LOADED;
+
+    ms_CmlPrivateTxd[usModelId] = {usParentTxd, usSlot};
+    pModelInfo->SetTextureDictionaryID(usSlot);
+}
+
 bool CRenderWareSA::ModelInfoTXDAddTextures(SReplacementTextures* pReplacementTextures, ushort usModelId)
 {
     // Already done for this modelid?
     if (ListContains(pReplacementTextures->usedInModelIds, usModelId))
         return false;
+
+    CmlUsePrivateTxd(usModelId);
 
     // Get valid textures info for this model
     CModelTexturesInfo* pInfo = GetModelTexturesInfo(usModelId);

@@ -80,6 +80,8 @@ bool CClientColModel::LoadFromBuffer(SString buffer)
 
 bool CClientColModel::Replace(unsigned short usModel)
 {
+    g_pCore->CmlModel("COL", usModel);
+
     // We have a model loaded?
     if (m_pColModel)
     {

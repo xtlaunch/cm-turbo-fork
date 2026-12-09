@@ -96,6 +96,7 @@ void CTransferBox::Hide()
     UpdateWindowVisibility();
 
     m_downloadTotalSize = 0;
+    m_downloadedSize = 0;
 }
 
 void CTransferBox::SetDownloadProgress(uint64_t downloadedSizeTotal)
@@ -105,6 +106,8 @@ void CTransferBox::SetDownloadProgress(uint64_t downloadedSizeTotal)
     SString progress = m_titleProgressPrefix + " " + SString(_("%s of %s"), current.c_str(), total.c_str());
     m_window->SetText(progress.c_str());
     m_progressBar->SetProgress(static_cast<float>(static_cast<double>(downloadedSizeTotal) / m_downloadTotalSize));
+    m_downloadedSize = downloadedSizeTotal;
+    UpdateWindowVisibility();
 }
 
 void CTransferBox::DoPulse()
@@ -151,5 +154,10 @@ bool CTransferBox::SetAlwaysVisible(bool visible)
 void CTransferBox::UpdateWindowVisibility() const
 {
     bool visible = m_visible.all() || (m_visible[TB_VISIBILITY_MTA] && m_alwaysVisible);
+    if (g_pCore->CmlTransfer(visible, m_downloadedSize, m_downloadTotalSize))
+    {
+        m_window->SetVisible(false);
+        return;
+    }
     m_window->SetVisible(visible);
 }

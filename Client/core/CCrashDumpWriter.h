@@ -52,6 +52,7 @@ public:
     static void               GetMemoryInfo(CBuffer& buffer);
     static void               GetCurrentAnimTaskInfo(CBuffer& buffer);
     static void               GetMiscInfo(CBuffer& buffer);
+    static void               GetCmlInfo(CBuffer& buffer);
     static void               OnCrashAverted(uint uiId);
     static void               OnEnterCrashZone(uint uiId);
     static void               LogEvent(const char* szType, const char* szContext, const char* szBody);

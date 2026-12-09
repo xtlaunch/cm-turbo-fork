@@ -143,18 +143,26 @@ void CClientStreamSector::AddElements(list<CClientStreamElement*>* pList)
     for (; iter != m_Elements.end(); iter++)
     {
         // Don't add if already in the list
-        if (ListContains(*pList, *iter))
+        if ((*iter)->m_bInActiveList)
             continue;
 
+        (*iter)->m_bInActiveList = true;
         pList->push_back(*iter);
     }
 }
 
 void CClientStreamSector::RemoveElements(list<CClientStreamElement*>* pList)
 {
+    bool                                  bRemove = false;
     list<CClientStreamElement*>::iterator iter = m_Elements.begin();
     for (; iter != m_Elements.end(); iter++)
     {
-        pList->remove(*iter);
+        if ((*iter)->m_bInActiveList)
+        {
+            (*iter)->m_bInActiveList = false;
+            bRemove = true;
+        }
     }
+    if (bRemove)
+        pList->remove_if([](const CClientStreamElement* pElement) { return !pElement->m_bInActiveList; });
 }

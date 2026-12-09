@@ -15,6 +15,26 @@
 #include "../luadefs/CLuaVectorGraphicDefs.h"
 #include "../luadefs/CLuaPostfxDefs.h"
 
+const volatile bool* g_pCmlProfActive = nullptr;
+
+namespace
+{
+    CLuaManager* g_pCmlProfLuaManager = nullptr;
+
+    void CmlProfGCHook(lua_State* luaVM, int bBegin)
+    {
+        if (!CmlProfOn())
+            return;
+        if (!bBegin)
+        {
+            g_pCore->CmlProfEnd();
+            return;
+        }
+        CLuaMain* pLuaMain = g_pCmlProfLuaManager ? g_pCmlProfLuaManager->GetVirtualMachine(luaVM) : nullptr;
+        g_pCore->CmlProfBegin(CML_PROF_LUA_GC, pLuaMain ? pLuaMain->CmlProfTag() : g_pCore->CmlProfTag("?"));
+    }
+}
+
 using std::list;
 
 static int DummyPreCall(lua_CFunction f, lua_State* L)
@@ -39,6 +59,10 @@ CLuaManager::CLuaManager(CClientGame* pClientGame)
     LoadCFunctions();
     lua_registerPreCallHook(CLuaDefs::CanUseFunction);
     lua_registerUndumpHook(CLuaMain::OnUndump);
+
+    g_pCmlProfActive = g_pCore->CmlProfFlag();
+    g_pCmlProfLuaManager = this;
+    lua_registerGCHook(CmlProfGCHook);
 }
 
 CLuaManager::~CLuaManager()
@@ -52,6 +76,9 @@ CLuaManager::~CLuaManager()
 
     // Close and remove LVM from memory
     ProcessPendingDeleteList();
+
+    lua_registerGCHook(nullptr);
+    g_pCmlProfLuaManager = nullptr;
 
     // Clear the C functions
     CLuaCFunctions::RemoveAllFunctions();

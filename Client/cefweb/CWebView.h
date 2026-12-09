@@ -24,6 +24,7 @@
 #include <SString.h>
 #include <audiopolicy.h>
 #include <condition_variable>
+#include "CWebSharedFrames.h"
 #include <functional>
 #include <memory>
 #include <mmdeviceapi.h>
@@ -59,7 +60,21 @@ public:
     void                  SetWebBrowserEvents(CWebBrowserEventsInterface* pInterface);
     void                  ClearWebBrowserEvents(CWebBrowserEventsInterface* pInterface);
     void                  CloseBrowser();
-    CefRefPtr<CefBrowser> GetCefBrowser() { return m_pWebView; };
+    void                  DetachRenderItem();
+    CefRefPtr<CefBrowser> GetCefBrowser() const
+    {
+        std::lock_guard<std::mutex> lock(m_BrowserMutex);
+        return m_pWebView;
+    }
+    void SetCefBrowser(CefRefPtr<CefBrowser> browser)
+    {
+        CefRefPtr<CefBrowser> old;
+        {
+            std::lock_guard<std::mutex> lock(m_BrowserMutex);
+            old = m_pWebView;
+            m_pWebView = browser;
+        }
+    }
 
     bool IsBeingDestroyed() { return m_bBeingDestroyed; }
     void SetBeingDestroyed(bool state) { m_bBeingDestroyed = state; }
@@ -76,6 +91,10 @@ public:
     void               ClearTexture();
 
     void UpdateTexture();
+    void Redraw();
+
+    static SString GetPaintStats();
+    static void    CountFrame();
 
     bool HasInputFocus() { return m_bHasInputFocus; }
 
@@ -134,6 +153,10 @@ public:
     virtual void OnPopupSize(CefRefPtr<CefBrowser> browser, const CefRect& rect) override;
     virtual void OnPaint(CefRefPtr<CefBrowser> browser, CefRenderHandler::PaintElementType paintType, const CefRenderHandler::RectList& dirtyRects,
                          const void* buffer, int width, int height) override;
+#ifndef MTA_MAETRO
+    virtual void OnAcceleratedPaint(CefRefPtr<CefBrowser> browser, CefRenderHandler::PaintElementType paintType, const CefRenderHandler::RectList& dirtyRects,
+                                    const CefAcceleratedPaintInfo& info) override;
+#endif
 
     // CefLoadHandler methods
     virtual void OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, TransitionType transitionType) override;
@@ -142,6 +165,7 @@ public:
                              const CefString& failedURL) override;
 
     // CefRequestHandler methods
+    virtual void OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser, TerminationStatus status, int error_code, const CefString& error_string) override;
     virtual bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, bool userGesture,
                                 bool isRedirect) override;
     virtual CefRefPtr<CefResourceRequestHandler> GetResourceRequestHandler(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
@@ -198,6 +222,8 @@ public:
 
 private:
     void ResumeCefThread();
+    bool UpdateShared();
+    void PaintBuffer(CefRenderHandler::PaintElementType paintType, const CefRenderHandler::RectList& dirtyRects, const void* buffer, int width, int height);
     void QueueBrowserEvent(const char* name, std::function<void(CWebBrowserEventsInterface*)>&& fn);
 
     struct FEventTarget
@@ -254,9 +280,12 @@ private:
     };
 
     CefRefPtr<CefBrowser> m_pWebView;
+    mutable std::mutex    m_BrowserMutex;
     CWebBrowserItem*      m_pWebBrowserRenderItem;
 
     std::atomic_bool              m_bBeingDestroyed;
+    DWORD                         m_dwCmlCrashWindow = 0;
+    unsigned int                  m_uiCmlCrashes = 0;
     bool                          m_bIsLocal;
     bool                          m_bIsRenderingPaused;
     bool                          m_bIsTransparent;
@@ -276,14 +305,24 @@ private:
         ECefThreadState         cefThreadState = ECefThreadState::Running;
         std::condition_variable cefThreadCv;
 
-        const void*                buffer;
-        int                        width, height;
+        std::unique_ptr<byte[]>    buffer;
+        size_t                     bufferSize = 0;
+        int                        width = 0, height = 0;
         CefRenderHandler::RectList dirtyRects;
+        CefRect                    dirty;
+        bool                       dirtyValid = false;
+        bool                       fullDirty = true;
 
         CefRect                 popupRect;
         bool                    popupShown = false;
         std::unique_ptr<byte[]> popupBuffer;
     } m_RenderData;
+
+    CWebSharedFrames  m_Shared;
+    std::atomic_bool  m_bSharedActive{false};
+    std::atomic_bool  m_bSharedFailed{false};
+    std::vector<BYTE> m_ReadBack;
+    unsigned int      m_uiSharedGeneration = 0;
 
     CWebBrowserEventsInterface* m_pEventsInterface;
 

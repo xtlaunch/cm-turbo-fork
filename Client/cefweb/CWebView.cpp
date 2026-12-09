@@ -19,6 +19,52 @@
 namespace
 {
     const int CEF_PIXEL_STRIDE = 4;
+
+    std::atomic<long long> g_llGameTicks{0};
+    std::atomic<long long> g_llCefTicks{0};
+    std::atomic<int>       g_iSharedFrames{0};
+    std::atomic<int>       g_iCopiedFrames{0};
+    std::atomic<int>       g_iReadBackFrames{0};
+    int                    g_iGameFrames = 0;
+    long long              g_llStatsStart = 0;
+
+    long long Ticks()
+    {
+        LARGE_INTEGER value;
+        QueryPerformanceCounter(&value);
+        return value.QuadPart;
+    }
+
+    struct STimed
+    {
+        std::atomic<long long>& total;
+        const long long         start = Ticks();
+        ~STimed() { total += Ticks() - start; }
+    };
+}
+
+SString CWebView::GetPaintStats()
+{
+    LARGE_INTEGER frequency;
+    QueryPerformanceFrequency(&frequency);
+    const long long now = Ticks();
+    const double    seconds = g_llStatsStart ? static_cast<double>(now - g_llStatsStart) / frequency.QuadPart : 0.0;
+    const double    toMs = 1000.0 / frequency.QuadPart;
+    const int       frames = g_iGameFrames;
+    const double    game = static_cast<double>(g_llGameTicks.exchange(0)) * toMs;
+    const double    cef = static_cast<double>(g_llCefTicks.exchange(0)) * toMs;
+    const int       shared = g_iSharedFrames.exchange(0), copied = g_iCopiedFrames.exchange(0), readBack = g_iReadBackFrames.exchange(0);
+    g_iGameFrames = 0;
+    g_llStatsStart = now;
+    if (seconds <= 0.0 || frames <= 0)
+        return "CEF: pomiar rozpoczety, wpisz komende jeszcze raz po kilku sekundach";
+    return SString("CEF %.1f s: tryb %s, obrazy z karty %d, kopiowane %d, odczyt z karty %d, watek gry %.3f ms na klatke, watek CEF %.2f ms na sekunde", seconds,
+                   CWebSharedFrames::IsEnabled() ? "karta" : "kopiowanie", shared, copied, readBack, game / frames, cef / seconds);
+}
+
+void CWebView::CountFrame()
+{
+    g_iGameFrames++;
 }
 
 CWebView::CWebView(bool bIsLocal, CWebBrowserItem* pWebBrowserRenderItem, bool bTransparent)
@@ -31,6 +77,7 @@ CWebView::CWebView(bool bIsLocal, CWebBrowserItem* pWebBrowserRenderItem, bool b
         m_pWebBrowserRenderItem->AddRef();
 
     m_pEventsInterface = nullptr;
+    m_bIsRenderingPaused = false;
     m_bBeingDestroyed = false;
     m_fVolume = 1.0f;
     memset(m_mouseButtonStates, 0, sizeof(m_mouseButtonStates));
@@ -55,8 +102,10 @@ CWebView::~CWebView()
         }
     }
 
-    if (m_pWebBrowserRenderItem)
+    if (m_pWebBrowserRenderItem && IsMainThread())
     {
+        m_pWebBrowserRenderItem->m_pfnDeviceLost = nullptr;
+        m_pWebBrowserRenderItem->m_pDeviceLostArg = nullptr;
         m_pWebBrowserRenderItem->Release();
         m_pWebBrowserRenderItem = nullptr;
     }
@@ -74,9 +123,6 @@ CWebView::~CWebView()
         // Stop any loading immediately
         m_pWebView->StopLoad();
 
-        // Navigate to blank page to force V8/DOM cleanup and release video/audio resources
-        // We do this BEFORE hiding to ensure the navigation request is processed
-        m_pWebView->GetMainFrame()->LoadURL("about:blank");
 
         // Notify that the browser is hidden and lost focus to release rendering resources
         m_pWebView->GetHost()->WasHidden(true);
@@ -84,7 +130,7 @@ CWebView::~CWebView()
 
         // Force close the browser host to ensure the renderer process terminates immediately
         m_pWebView->GetHost()->CloseBrowser(true);
-        m_pWebView = nullptr;
+        SetCefBrowser(nullptr);
     }
 
     OutputDebugLine("CWebView::~CWebView");
@@ -126,11 +172,31 @@ void CWebView::QueueBrowserEvent(const char* name, std::function<void(CWebBrowse
         this, name);
 }
 
+namespace
+{
+    int GetMonitorRefreshRate()
+    {
+        DEVMODEW mode{};
+        mode.dmSize = sizeof(mode);
+
+        MONITORINFOEXW info{};
+        info.cbSize = sizeof(info);
+        HMONITOR monitor = MonitorFromWindow(g_pCore->GetHookedWindow(), MONITOR_DEFAULTTOPRIMARY);
+        if (monitor && GetMonitorInfoW(monitor, &info) && EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1)
+            return static_cast<int>(mode.dmDisplayFrequency);
+
+        if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1)
+            return static_cast<int>(mode.dmDisplayFrequency);
+
+        return 60;
+    }
+}
+
 void CWebView::Initialise()
 {
     // Initialise the web session (which holds the actual settings) in in-memory mode
     CefBrowserSettings browserSettings;
-    browserSettings.windowless_frame_rate = g_pCore->GetFrameRateLimit();
+    browserSettings.windowless_frame_rate = GetMonitorRefreshRate();
     browserSettings.javascript_access_clipboard = cef_state_t::STATE_DISABLED;
     browserSettings.javascript_dom_paste = cef_state_t::STATE_DISABLED;
     browserSettings.webgl = cef_state_t::STATE_ENABLED;
@@ -149,11 +215,31 @@ void CWebView::Initialise()
     CefWindowInfo windowInfo;
     windowInfo.SetAsWindowless(g_pCore->GetHookedWindow());
 
+#ifndef MTA_MAETRO
+    bool bShared = false;
+    g_pCore->GetCVars()->Get("browser_gpu_panels", bShared);
+    if (bShared && m_pWebBrowserRenderItem && g_pCore->GetWebCore() && g_pCore->GetWebCore()->GetGPUEnabled())
+    {
+        std::string strInfo;
+        const bool  bEnabled = CWebSharedFrames::Probe(m_pWebBrowserRenderItem->m_pDevice, strInfo);
+        if (!strInfo.empty())
+            WriteDebugEvent(SString("CM Turbo: panele prosto z karty, %s", strInfo.c_str()));
+        windowInfo.shared_texture_enabled = bEnabled;
+    }
+
+    if (m_pWebBrowserRenderItem)
+    {
+        m_pWebBrowserRenderItem->m_pDeviceLostArg = this;
+        m_pWebBrowserRenderItem->m_pfnDeviceLost = [](void* pArg) { static_cast<CWebView*>(pArg)->m_Shared.ReleaseDevice9(); };
+    }
+#endif
+
     CefBrowserHost::CreateBrowser(windowInfo, this, "", browserSettings, nullptr, nullptr);
 }
 
 void CWebView::CloseBrowser()
 {
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
     // CefBrowserHost::CloseBrowser calls the destructor after the browser has been destroyed
     m_bBeingDestroyed = true;
 
@@ -163,27 +249,54 @@ void CWebView::CloseBrowser()
     // Clear AJAX handlers early to prevent late event processing
     m_AjaxHandlers.clear();
 
-    if (m_pWebView)
+    if (pBrowser)
     {
         // Stop any loading immediately
-        m_pWebView->StopLoad();
+        pBrowser->StopLoad();
 
-        // Navigate to blank page to force V8/DOM cleanup and release video/audio resources
-        // We do this BEFORE hiding to ensure the navigation request is processed
-        m_pWebView->GetMainFrame()->LoadURL("about:blank");
 
         // Notify that the browser is hidden and lost focus to release rendering resources
-        m_pWebView->GetHost()->WasHidden(true);
-        m_pWebView->GetHost()->SetFocus(false);
+        pBrowser->GetHost()->WasHidden(true);
+        pBrowser->GetHost()->SetFocus(false);
 
-        m_pWebView->GetHost()->CloseBrowser(true);
-        m_pWebView = nullptr;
+        pBrowser->GetHost()->CloseBrowser(true);
+        SetCefBrowser(nullptr);
     }
+}
+
+void CWebView::DetachRenderItem()
+{
+    if (!IsMainThread())
+        return;
+
+    m_Shared.ReleaseSlots();
+
+    {
+        std::scoped_lock lock(m_RenderData.dataMutex);
+
+        if (m_pWebBrowserRenderItem)
+        {
+            m_pWebBrowserRenderItem->m_pfnDeviceLost = nullptr;
+            m_pWebBrowserRenderItem->m_pDeviceLostArg = nullptr;
+            m_pWebBrowserRenderItem->Release();
+            m_pWebBrowserRenderItem = nullptr;
+        }
+
+        m_RenderData.changed = false;
+        m_RenderData.popupShown = false;
+        m_RenderData.buffer = nullptr;
+        m_RenderData.dirtyRects.clear();
+        m_RenderData.popupBuffer.reset();
+        m_RenderData.cefThreadState = ECefThreadState::Running;
+    }
+
+    m_RenderData.cefThreadCv.notify_all();
 }
 
 bool CWebView::LoadURL(const SString& strURL, bool bFilterEnabled, const SString& strPostData, bool bURLEncoded)
 {
-    if (!m_pWebView)
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    if (!pBrowser)
         return false;
 
     CefURLParts urlParts;
@@ -199,7 +312,7 @@ bool CWebView::LoadURL(const SString& strURL, bool bFilterEnabled, const SString
     }
 
     // Load it!
-    auto pFrame = m_pWebView->GetMainFrame();
+    auto pFrame = pBrowser->GetMainFrame();
     if (strPostData.empty())
     {
         pFrame->LoadURL(strURL);
@@ -236,18 +349,20 @@ bool CWebView::LoadURL(const SString& strURL, bool bFilterEnabled, const SString
 
 bool CWebView::IsLoading()
 {
-    if (!m_pWebView)
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    if (!pBrowser)
         return false;
 
-    return m_pWebView->IsLoading();
+    return pBrowser->IsLoading();
 }
 
 SString CWebView::GetURL()
 {
-    if (!m_pWebView)
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    if (!pBrowser)
         return "";
 
-    return UTF16ToMbUTF8(m_pWebView->GetMainFrame()->GetURL());
+    return UTF16ToMbUTF8(pBrowser->GetMainFrame()->GetURL());
 }
 
 const SString& CWebView::GetTitle()
@@ -257,13 +372,16 @@ const SString& CWebView::GetTitle()
 
 void CWebView::SetRenderingPaused(bool bPaused)
 {
-    if (m_pWebView)
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    if (pBrowser)
     {
-        m_pWebView->GetHost()->WasHidden(bPaused);
+        pBrowser->GetHost()->WasHidden(bPaused);
         m_bIsRenderingPaused = bPaused;
 
         if (bPaused)
         {
+            m_Shared.ReleaseSlots();
+
             // Free memory held by render data when paused
             std::lock_guard<std::mutex> lock{m_RenderData.dataMutex};
             m_RenderData.changed = false;
@@ -282,13 +400,15 @@ void CWebView::SetRenderingPaused(bool bPaused)
 
 const bool CWebView::GetRenderingPaused() const
 {
-    return m_pWebView ? m_bIsRenderingPaused : false;
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    return pBrowser ? m_bIsRenderingPaused : false;
 }
 
 void CWebView::Focus(bool state)
 {
-    if (m_pWebView)
-        m_pWebView->GetHost()->SetFocus(state);
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    if (pBrowser)
+        pBrowser->GetHost()->SetFocus(state);
 
     auto pWebCore = g_pCore->GetWebCore();
     if (!pWebCore)
@@ -313,6 +433,12 @@ void CWebView::ClearTexture()
     if (FAILED(pD3DSurface->GetDesc(&SurfaceDesc))) [[unlikely]]
         return;
 
+    if (m_pWebBrowserRenderItem->m_bShared)
+    {
+        m_pWebBrowserRenderItem->m_pDevice->ColorFill(pD3DSurface, nullptr, 0xFFFFFFFF);
+        return;
+    }
+
     D3DLOCKED_RECT LockedRect;
     if (SUCCEEDED(pD3DSurface->LockRect(&LockedRect, nullptr, D3DLOCK_DISCARD)))
     {
@@ -328,300 +454,141 @@ void CWebView::ClearTexture()
     }
 }
 
+bool CWebView::UpdateShared()
+{
+    if (!m_bSharedActive || !m_pWebBrowserRenderItem || m_bBeingDestroyed)
+        return false;
+
+    CWebBrowserItem* const pItem = m_pWebBrowserRenderItem;
+    if (pItem->m_bDeviceLost || (m_bIsRenderingPaused && m_uiSharedGeneration == pItem->m_uiGeneration))
+        return true;
+
+    if (!m_Shared.Update(pItem->m_pDevice, pItem->m_uiGeneration, pItem->m_uiSizeX, pItem->m_uiSizeY))
+    {
+        WriteDebugEvent("CM Turbo: panele prosto z karty wylaczone, karta nie otworzyla obrazu");
+        CWebSharedFrames::Disable();
+        m_bSharedFailed = true;
+        m_bSharedActive = false;
+        m_Shared.ReleaseSlots();
+        if (const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser(); pBrowser)
+            pBrowser->GetHost()->Invalidate(CefBrowserHost::PaintElementType::PET_VIEW);
+        return false;
+    }
+
+    if (m_Shared.HasNewFrame() && pItem->SetShared(true) && m_Shared.Present(pItem->m_pDevice, pItem->m_pD3DRenderTargetSurface))
+    {
+        m_uiSharedGeneration = pItem->m_uiGeneration;
+        g_iSharedFrames++;
+    }
+    return true;
+}
+
+void CWebView::Redraw()
+{
+    m_Shared.Redraw();
+}
+
 void CWebView::UpdateTexture()
 {
+    const STimed timed{g_llGameTicks};
+    if (UpdateShared())
+        return;
+
     const std::scoped_lock lock(m_RenderData.dataMutex);
 
-    // Validate render item exists before accessing
-    if (!m_pWebBrowserRenderItem) [[unlikely]]
-    {
-        m_RenderData.changed = m_RenderData.popupShown = false;
-        m_RenderData.buffer = nullptr;
-        m_RenderData.dirtyRects.clear();
-        m_RenderData.dirtyRects.shrink_to_fit();
-        m_RenderData.cefThreadState = ECefThreadState::Running;
-        m_RenderData.cefThreadCv.notify_all();
-        return;
-    }
+    m_RenderData.cefThreadState = ECefThreadState::Running;
 
-    auto* const pSurface = m_pWebBrowserRenderItem->m_pD3DRenderTargetSurface;
-    if (m_bBeingDestroyed || !pSurface) [[unlikely]]
-    {
-        m_RenderData.changed = m_RenderData.popupShown = false;
-        m_RenderData.buffer = nullptr;
-        m_RenderData.dirtyRects.clear();
-        m_RenderData.dirtyRects.shrink_to_fit();
-        m_RenderData.cefThreadState = ECefThreadState::Running;
-        m_RenderData.cefThreadCv.notify_all();
-        return;
-    }
-
-    // Discard current buffer if size doesn't match
-    // This happens when resizing the browser as OnPaint is called asynchronously
-    if (m_RenderData.changed && (m_pWebBrowserRenderItem->m_uiSizeX != m_RenderData.width || m_pWebBrowserRenderItem->m_uiSizeY != m_RenderData.height))
+    if (!m_pWebBrowserRenderItem || m_bBeingDestroyed) [[unlikely]]
     {
         m_RenderData.changed = false;
-        m_RenderData.buffer = nullptr;
-        m_RenderData.dirtyRects.clear();
-        m_RenderData.dirtyRects.shrink_to_fit();
+        return;
     }
 
-    if (m_RenderData.changed || m_RenderData.popupShown) [[likely]]
+    if (!m_pWebBrowserRenderItem->m_pD3DRenderTargetSurface && !m_pWebBrowserRenderItem->m_bShared) [[unlikely]]
+        return;
+
+    const bool bPopup = m_RenderData.popupShown && m_RenderData.popupBuffer;
+    if (!m_RenderData.changed && !bPopup)
+        return;
+
+    const int width = m_RenderData.width;
+    const int height = m_RenderData.height;
+    if (!m_RenderData.buffer || width <= 0 || height <= 0 || width != static_cast<int>(m_pWebBrowserRenderItem->m_uiSizeX) ||
+        height != static_cast<int>(m_pWebBrowserRenderItem->m_uiSizeY)) [[unlikely]]
+        return;
+
+    if (m_pWebBrowserRenderItem->m_bShared)
     {
-        // Lock surface
-        D3DLOCKED_RECT LockedRect;
-        if (SUCCEEDED(pSurface->LockRect(&LockedRect, nullptr, 0)))
+        if (!m_pWebBrowserRenderItem->SetShared(false))
+            return;
+        m_RenderData.fullDirty = true;
+    }
+    auto* const pTarget = m_pWebBrowserRenderItem->m_pD3DRenderTargetSurface;
+    if (!pTarget) [[unlikely]]
+        return;
+
+    RECT rc = {0, 0, width, height};
+    bool bFull = m_RenderData.fullDirty || bPopup || !m_RenderData.dirtyValid;
+    if (!bFull)
+    {
+        const CefRect& d = m_RenderData.dirty;
+        const long long area = static_cast<long long>(d.width) * d.height;
+        const long long full = static_cast<long long>(width) * height;
+        if (d.width <= 0 || d.height <= 0 || area * 2 >= full)
+            bFull = true;
+        else
+            rc = {d.x, d.y, d.x + d.width, d.y + d.height};
+    }
+
+    D3DLOCKED_RECT LockedRect;
+    if (FAILED(pTarget->LockRect(&LockedRect, bFull ? nullptr : &rc, 0))) [[unlikely]]
+        return;
+
+    auto* const       destData = static_cast<byte*>(LockedRect.pBits);
+    const auto* const sourceData = m_RenderData.buffer.get();
+    const size_t      sourcePitch = static_cast<size_t>(width) * CEF_PIXEL_STRIDE;
+    const size_t      destPitch = static_cast<size_t>(LockedRect.Pitch);
+    const size_t      rowBytes = static_cast<size_t>(rc.right - rc.left) * CEF_PIXEL_STRIDE;
+
+    if (LockedRect.Pitch > 0 && destPitch >= rowBytes) [[likely]]
+    {
+        if (bFull && destPitch == sourcePitch)
         {
-            // Dirty rect implementation, don't use this as loops are significantly slower than memcpy
-            auto* const       destData = static_cast<byte*>(LockedRect.pBits);
-            const auto* const sourceData = static_cast<const byte*>(m_RenderData.buffer);
-            const auto        destPitch = LockedRect.Pitch;
-
-            // Validate destination pitch
-            if (destPitch <= 0) [[unlikely]]
-            {
-                pSurface->UnlockRect();
-                m_RenderData.changed = false;
-                m_RenderData.popupShown = false;
-                m_RenderData.buffer = nullptr;
-                m_RenderData.dirtyRects.clear();
-                m_RenderData.dirtyRects.shrink_to_fit();
-                m_RenderData.cefThreadState = ECefThreadState::Running;
-                m_RenderData.cefThreadCv.notify_all();
-                return;
-            }
-
-            // Validate sourcePitch calculation won't overflow
-            constexpr auto maxWidthForPitch = INT_MAX / CEF_PIXEL_STRIDE;
-            if (m_RenderData.width > maxWidthForPitch) [[unlikely]]
-            {
-                pSurface->UnlockRect();
-                m_RenderData.changed = false;
-                m_RenderData.popupShown = false;
-                m_RenderData.buffer = nullptr;
-                m_RenderData.dirtyRects.clear();
-                m_RenderData.dirtyRects.shrink_to_fit();
-                m_RenderData.cefThreadState = ECefThreadState::Running;
-                m_RenderData.cefThreadCv.notify_all();
-                return;
-            }
-            const auto sourcePitch = m_RenderData.width * CEF_PIXEL_STRIDE;
-
-            // Validate source buffer exists before accessing it
-            if (!sourceData) [[unlikely]]
-            {
-                pSurface->UnlockRect();
-                m_RenderData.changed = false;
-                m_RenderData.popupShown = false;
-                m_RenderData.buffer = nullptr;
-                m_RenderData.dirtyRects.clear();
-                m_RenderData.dirtyRects.shrink_to_fit();
-                m_RenderData.cefThreadState = ECefThreadState::Running;
-                m_RenderData.cefThreadCv.notify_all();
-                return;
-            }
-
-            // Update view area
-            if (m_RenderData.changed) [[likely]]
-            {
-                // Update changed state
-                m_RenderData.changed = false;
-
-                const auto& dirtyRects = m_RenderData.dirtyRects;
-                if (!dirtyRects.empty() && dirtyRects[0].width == m_RenderData.width && dirtyRects[0].height == m_RenderData.height)
-                {
-                    // Note that D3D texture size can be hardware dependent(especially with dynamic texture)
-                    // When destination and source pitches differ we must copy pixels row by row
-                    if (destPitch == sourcePitch) [[likely]]
-                    {
-                        // Check for integer overflow in size calculation: height * pitch must fit in size_t
-                        if (m_RenderData.height > 0 && static_cast<size_t>(m_RenderData.height) > SIZE_MAX / static_cast<size_t>(destPitch)) [[unlikely]]
-                        {
-                            pSurface->UnlockRect();
-                            m_RenderData.changed = false;
-                            m_RenderData.popupShown = false;
-                            m_RenderData.buffer = nullptr;
-                            m_RenderData.dirtyRects.clear();
-                            m_RenderData.dirtyRects.shrink_to_fit();
-                            m_RenderData.cefThreadState = ECefThreadState::Running;
-                            m_RenderData.cefThreadCv.notify_all();
-                            return;
-                        }
-                        std::memcpy(destData, sourceData, static_cast<size_t>(destPitch) * static_cast<size_t>(m_RenderData.height));
-                    }
-                    else
-                    {
-                        // Ensure both pitches are positive before row-by-row copy
-                        if (destPitch <= 0 || sourcePitch <= 0) [[unlikely]]
-                        {
-                            pSurface->UnlockRect();
-                            m_RenderData.changed = false;
-                            m_RenderData.popupShown = false;
-                            m_RenderData.buffer = nullptr;
-                            m_RenderData.dirtyRects.clear();
-                            m_RenderData.dirtyRects.shrink_to_fit();
-                            m_RenderData.cefThreadState = ECefThreadState::Running;
-                            m_RenderData.cefThreadCv.notify_all();
-                            return;
-                        }
-
-                        // Check for integer overflow in size calculation for row-by-row copy
-                        if (m_RenderData.height > 0 && (static_cast<size_t>(m_RenderData.height) > SIZE_MAX / static_cast<size_t>(destPitch) ||
-                                                        static_cast<size_t>(m_RenderData.height) > SIZE_MAX / static_cast<size_t>(sourcePitch))) [[unlikely]]
-                        {
-                            pSurface->UnlockRect();
-                            m_RenderData.changed = false;
-                            m_RenderData.popupShown = false;
-                            m_RenderData.buffer = nullptr;
-                            m_RenderData.dirtyRects.clear();
-                            m_RenderData.dirtyRects.shrink_to_fit();
-                            m_RenderData.cefThreadState = ECefThreadState::Running;
-                            m_RenderData.cefThreadCv.notify_all();
-                            return;
-                        }
-
-                        for (int y = 0; y < m_RenderData.height; ++y)
-                        {
-                            // Use size_t for all calculations to prevent overflow
-                            const auto sourceIndex = static_cast<size_t>(y) * static_cast<size_t>(sourcePitch);
-                            const auto destIndex = static_cast<size_t>(y) * static_cast<size_t>(destPitch);
-                            const auto copySize = std::min(static_cast<size_t>(sourcePitch), static_cast<size_t>(destPitch));
-
-                            std::memcpy(&destData[destIndex], &sourceData[sourceIndex], copySize);
-                        }
-                    }
-                }
-                else
-                {
-                    // Check for integer overflow in destination size calculation
-                    if (m_RenderData.height > 0 && static_cast<size_t>(m_RenderData.height) > SIZE_MAX / static_cast<size_t>(destPitch)) [[unlikely]]
-                    {
-                        pSurface->UnlockRect();
-                        m_RenderData.changed = false;
-                        m_RenderData.popupShown = false;
-                        m_RenderData.buffer = nullptr;
-                        m_RenderData.dirtyRects.clear();
-                        m_RenderData.dirtyRects.shrink_to_fit();
-                        m_RenderData.cefThreadState = ECefThreadState::Running;
-                        m_RenderData.cefThreadCv.notify_all();
-                        return;
-                    }
-
-                    // Update dirty rects
-                    for (const auto& rect : dirtyRects)
-                    {
-                        // Validate dirty rect bounds to prevent buffer overflow
-                        if (rect.x < 0 || rect.y < 0 || rect.width <= 0 || rect.height <= 0) [[unlikely]]
-                            continue;
-
-                        // Check bounds using addition to prevent subtraction underflow
-                        // rect.x + rect.width could overflow, so check rect.x and rect.width separately
-                        if (rect.x >= m_RenderData.width || rect.y >= m_RenderData.height || rect.width > m_RenderData.width ||
-                            rect.height > m_RenderData.height || rect.x > m_RenderData.width - rect.width || rect.y > m_RenderData.height - rect.height)
-                            [[unlikely]]
-                            continue;
-
-                        // Pre-calculate end to prevent overflow in loop condition
-                        const auto rectEndY = rect.y + rect.height;
-
-                        // Ensure we don't write past the destination pitch
-                        if (static_cast<size_t>(destPitch) < static_cast<size_t>(rect.x + rect.width) * CEF_PIXEL_STRIDE) [[unlikely]]
-                            continue;
-
-                        for (int y = rect.y; y < rectEndY; ++y)
-                        {
-                            // Note that D3D texture size can be hardware dependent(especially with dynamic texture)
-                            // We cannot be sure that source and destination pitches are the same
-                            // Use size_t for all calculations to prevent integer overflow
-                            const auto sourceIndex = static_cast<size_t>(y) * static_cast<size_t>(sourcePitch) + static_cast<size_t>(rect.x) * CEF_PIXEL_STRIDE;
-                            const auto destIndex = static_cast<size_t>(y) * static_cast<size_t>(destPitch) + static_cast<size_t>(rect.x) * CEF_PIXEL_STRIDE;
-
-                            std::memcpy(&destData[destIndex], &sourceData[sourceIndex], static_cast<size_t>(rect.width) * CEF_PIXEL_STRIDE);
-                        }
-                    }
-                }
-            }
-
-            // Update popup area (override certain areas of the view texture)
-            // Validate popup rect bounds to prevent integer overflow and out-of-bounds access
-            const auto& popupRect = m_RenderData.popupRect;
-            const auto  renderWidth = static_cast<int>(m_pWebBrowserRenderItem->m_uiSizeX);
-            const auto  renderHeight = static_cast<int>(m_pWebBrowserRenderItem->m_uiSizeY);
-            const auto  popupSizeMismatches = popupRect.x < 0 || popupRect.y < 0 || popupRect.width <= 0 || popupRect.height <= 0 ||
-                                             popupRect.x >= renderWidth || popupRect.y >= renderHeight || popupRect.width > renderWidth ||
-                                             popupRect.height > renderHeight || popupRect.x > renderWidth - popupRect.width ||
-                                             popupRect.y > renderHeight - popupRect.height;
-
-            // Verify popup buffer exists before accessing it
-            if (m_RenderData.popupShown && !popupSizeMismatches && m_RenderData.popupBuffer) [[likely]]
-            {
-                // Validate popup pitch calculation won't overflow
-                constexpr auto maxWidthForPopupPitch = INT_MAX / CEF_PIXEL_STRIDE;
-                if (popupRect.width > maxWidthForPopupPitch) [[unlikely]]
-                {
-                    pSurface->UnlockRect();
-                    m_RenderData.popupShown = false;
-                    m_RenderData.buffer = nullptr;
-                    m_RenderData.dirtyRects.clear();
-                    m_RenderData.dirtyRects.shrink_to_fit();
-                    m_RenderData.cefThreadState = ECefThreadState::Running;
-                    m_RenderData.cefThreadCv.notify_all();
-                    return;
-                }
-                const auto popupPitch = popupRect.width * CEF_PIXEL_STRIDE;
-
-                // Ensure we don't write past the destination pitch
-                if (static_cast<size_t>(destPitch) < static_cast<size_t>(popupRect.x + popupRect.width) * CEF_PIXEL_STRIDE) [[unlikely]]
-                {
-                    pSurface->UnlockRect();
-                    m_RenderData.popupShown = false;
-                    m_RenderData.buffer = nullptr;
-                    m_RenderData.dirtyRects.clear();
-                    m_RenderData.dirtyRects.shrink_to_fit();
-                    m_RenderData.cefThreadState = ECefThreadState::Running;
-                    m_RenderData.cefThreadCv.notify_all();
-                    return;
-                }
-
-                for (int y = 0; y < popupRect.height; ++y)
-                {
-                    // Use size_t for all calculations to prevent integer overflow
-                    const auto sourceIndex = static_cast<size_t>(y) * static_cast<size_t>(popupPitch);
-                    // Calculate destination y coordinate safely
-                    const auto destY = static_cast<size_t>(popupRect.y) + static_cast<size_t>(y);
-                    const auto destIndex = destY * static_cast<size_t>(destPitch) + static_cast<size_t>(popupRect.x) * CEF_PIXEL_STRIDE;
-
-                    std::memcpy(&destData[destIndex], &m_RenderData.popupBuffer[sourceIndex], static_cast<size_t>(popupPitch));
-                }
-            }
-
-            // Unlock surface
-            pSurface->UnlockRect();
+            std::memcpy(destData, sourceData, sourcePitch * static_cast<size_t>(height));
         }
         else
         {
-            OutputDebugLine("[CWebView] UpdateTexture: LockRect failed");
-            // Clear flags to prevent re-attempting to render stale buffer
-            m_RenderData.changed = false;
-            m_RenderData.popupShown = false;
+            for (int y = rc.top; y < rc.bottom; ++y)
+                std::memcpy(destData + static_cast<size_t>(y - rc.top) * destPitch,
+                            sourceData + static_cast<size_t>(y) * sourcePitch + static_cast<size_t>(rc.left) * CEF_PIXEL_STRIDE, rowBytes);
         }
 
-        // Clear buffer pointer - it's only valid during OnPaint callback and we've used it
-        m_RenderData.buffer = nullptr;
-
-        // Clear dirty rects and release capacity to prevent memory accumulation
-        m_RenderData.dirtyRects.clear();
-        m_RenderData.dirtyRects.shrink_to_fit();
+        if (bPopup)
+        {
+            const CefRect& p = m_RenderData.popupRect;
+            if (p.x >= 0 && p.y >= 0 && p.width > 0 && p.height > 0 && p.x <= width - p.width && p.y <= height - p.height)
+            {
+                const size_t popupPitch = static_cast<size_t>(p.width) * CEF_PIXEL_STRIDE;
+                for (int y = 0; y < p.height; ++y)
+                    std::memcpy(destData + static_cast<size_t>(p.y + y) * destPitch + static_cast<size_t>(p.x) * CEF_PIXEL_STRIDE,
+                                m_RenderData.popupBuffer.get() + static_cast<size_t>(y) * popupPitch, popupPitch);
+            }
+        }
     }
 
-    m_RenderData.cefThreadState = ECefThreadState::Running;
-    m_RenderData.cefThreadCv.notify_all();
+    pTarget->UnlockRect();
+    g_iCopiedFrames++;
+
+    m_RenderData.changed = false;
+    m_RenderData.dirtyValid = false;
+    m_RenderData.fullDirty = false;
 }
 
 void CWebView::ExecuteJavascript(const SString& strJavascriptCode)
 {
-    if (m_pWebView)
-        m_pWebView->GetMainFrame()->ExecuteJavaScript(strJavascriptCode, "", 0);
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    if (pBrowser)
+        pBrowser->GetMainFrame()->ExecuteJavaScript(strJavascriptCode, "", 0);
 }
 
 bool CWebView::SetProperty(const SString& strKey, const SString& strValue)
@@ -648,7 +615,8 @@ bool CWebView::GetProperty(const SString& strKey, SString& outValue)
 
 void CWebView::InjectMouseMove(int iPosX, int iPosY)
 {
-    if (!m_pWebView)
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    if (!pBrowser)
         return;
 
     CefMouseEvent mouseEvent;
@@ -663,7 +631,7 @@ void CWebView::InjectMouseMove(int iPosX, int iPosY)
     if (m_mouseButtonStates[BROWSER_MOUSEBUTTON_RIGHT])
         mouseEvent.modifiers |= EVENTFLAG_RIGHT_MOUSE_BUTTON;
 
-    m_pWebView->GetHost()->SendMouseMoveEvent(mouseEvent, false);
+    pBrowser->GetHost()->SendMouseMoveEvent(mouseEvent, false);
 
     m_vecMousePosition.x = iPosX;
     m_vecMousePosition.y = iPosY;
@@ -671,7 +639,8 @@ void CWebView::InjectMouseMove(int iPosX, int iPosY)
 
 void CWebView::InjectMouseDown(eWebBrowserMouseButton mouseButton, int count)
 {
-    if (!m_pWebView)
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    if (!pBrowser)
         return;
 
     CefMouseEvent mouseEvent;
@@ -681,12 +650,13 @@ void CWebView::InjectMouseDown(eWebBrowserMouseButton mouseButton, int count)
     // Save mouse button states
     m_mouseButtonStates[static_cast<int>(mouseButton)] = true;
 
-    m_pWebView->GetHost()->SendMouseClickEvent(mouseEvent, static_cast<CefBrowserHost::MouseButtonType>(mouseButton), false, count);
+    pBrowser->GetHost()->SendMouseClickEvent(mouseEvent, static_cast<CefBrowserHost::MouseButtonType>(mouseButton), false, count);
 }
 
 void CWebView::InjectMouseUp(eWebBrowserMouseButton mouseButton)
 {
-    if (!m_pWebView)
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    if (!pBrowser)
         return;
 
     CefMouseEvent mouseEvent;
@@ -696,31 +666,34 @@ void CWebView::InjectMouseUp(eWebBrowserMouseButton mouseButton)
     // Save mouse button states
     m_mouseButtonStates[static_cast<int>(mouseButton)] = false;
 
-    m_pWebView->GetHost()->SendMouseClickEvent(mouseEvent, static_cast<CefBrowserHost::MouseButtonType>(mouseButton), true, 1);
+    pBrowser->GetHost()->SendMouseClickEvent(mouseEvent, static_cast<CefBrowserHost::MouseButtonType>(mouseButton), true, 1);
 }
 
 void CWebView::InjectMouseWheel(int iScrollVert, int iScrollHorz)
 {
-    if (!m_pWebView)
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    if (!pBrowser)
         return;
 
     CefMouseEvent mouseEvent;
     mouseEvent.x = m_vecMousePosition.x;
     mouseEvent.y = m_vecMousePosition.y;
 
-    m_pWebView->GetHost()->SendMouseWheelEvent(mouseEvent, iScrollHorz, iScrollVert);
+    pBrowser->GetHost()->SendMouseWheelEvent(mouseEvent, iScrollHorz, iScrollVert);
 }
 
 void CWebView::InjectKeyboardEvent(const CefKeyEvent& keyEvent)
 {
-    if (m_pWebView)
-        m_pWebView->GetHost()->SendKeyEvent(keyEvent);
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    if (pBrowser)
+        pBrowser->GetHost()->SendKeyEvent(keyEvent);
 }
 
 bool CWebView::SetAudioVolume(float fVolume)
 {
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
     // NOTE: Keep this function thread-safe
-    if (!m_pWebView || fVolume < 0.0f || fVolume > 1.0f)
+    if (!pBrowser || fVolume < 0.0f || fVolume > 1.0f)
         return false;
 
     // Since the necessary interfaces of the core audio API were introduced in Win7, we've to fallback to HTML5 audio
@@ -734,14 +707,14 @@ bool CWebView::SetAudioVolume(float fVolume)
     // Note: GetFrameNames is deprecated, but no modern alternative exists for audio volume control
     // This is a legacy thing that works with CEF3
     std::vector<CefString> frameNames;
-    m_pWebView->GetFrameNames(frameNames);
+    pBrowser->GetFrameNames(frameNames);
 
     for (auto& name : frameNames)
     {
 #ifdef MTA_MAETRO
-        auto frame = m_pWebView->GetFrame(name);
+        auto frame = pBrowser->GetFrame(name);
 #else
-        auto frame = m_pWebView->GetFrameByName(name);
+        auto frame = pBrowser->GetFrameByName(name);
 #endif
         if (frame)
             frame->ExecuteJavaScript(strJSCode, "", 0);
@@ -752,7 +725,8 @@ bool CWebView::SetAudioVolume(float fVolume)
 
 void CWebView::GetSourceCode(const std::function<void(const std::string& code)>& callback)
 {
-    if (!m_pWebView)
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    if (!pBrowser)
         return;
 
     class MyStringVisitor : public CefStringVisitor
@@ -782,21 +756,23 @@ void CWebView::GetSourceCode(const std::function<void(const std::string& code)>&
     };
 
     CefRefPtr<CefStringVisitor> visitor{new MyStringVisitor(this, callback)};
-    m_pWebView->GetMainFrame()->GetSource(visitor);
+    pBrowser->GetMainFrame()->GetSource(visitor);
 }
 
 void CWebView::Resize(const CVector2D& size)
 {
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
     // Validate render item exists
     if (!m_pWebBrowserRenderItem) [[unlikely]]
         return;
 
     // Resize underlying texture
     m_pWebBrowserRenderItem->Resize(size);
+    m_Shared.Redraw();
 
     // Send resize event to CEF
-    if (m_pWebView)
-        m_pWebView->GetHost()->WasResized();
+    if (pBrowser)
+        pBrowser->GetHost()->WasResized();
 
     ResumeCefThread();
 }
@@ -888,56 +864,61 @@ bool CWebView::VerifyFile(const SString& strPath, CBuffer& outFileData)
 
 bool CWebView::CanGoBack()
 {
-    if (!m_pWebView)
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    if (!pBrowser)
         return false;
 
-    return m_pWebView->CanGoBack();
+    return pBrowser->CanGoBack();
 }
 
 bool CWebView::CanGoForward()
 {
-    if (!m_pWebView)
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    if (!pBrowser)
         return false;
 
-    return m_pWebView->CanGoForward();
+    return pBrowser->CanGoForward();
 }
 
 bool CWebView::GoBack()
 {
-    if (!m_pWebView)
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    if (!pBrowser)
         return false;
 
-    if (!m_pWebView->CanGoBack())
+    if (!pBrowser->CanGoBack())
         return false;
 
-    m_pWebView->GoBack();
+    pBrowser->GoBack();
     return true;
 }
 
 bool CWebView::GoForward()
 {
-    if (!m_pWebView)
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    if (!pBrowser)
         return false;
 
-    if (!m_pWebView->CanGoForward())
+    if (!pBrowser->CanGoForward())
         return false;
 
-    m_pWebView->GoForward();
+    pBrowser->GoForward();
     return true;
 }
 
 void CWebView::Refresh(bool bIgnoreCache)
 {
-    if (!m_pWebView)
+    const CefRefPtr<CefBrowser> pBrowser = GetCefBrowser();
+    if (!pBrowser)
         return;
 
     if (bIgnoreCache)
     {
-        m_pWebView->ReloadIgnoreCache();
+        pBrowser->ReloadIgnoreCache();
     }
     else
     {
-        m_pWebView->Reload();
+        pBrowser->Reload();
     }
 }
 
@@ -1005,6 +986,8 @@ void CWebView::GetViewRect(CefRefPtr<CefBrowser> browser, CefRect& rect)
     rect.x = 0;
     rect.y = 0;
 
+    const std::scoped_lock lock(m_RenderData.dataMutex);
+
     if (m_bBeingDestroyed || !m_pWebBrowserRenderItem) [[unlikely]]
     {
         rect.width = 1;
@@ -1026,10 +1009,14 @@ void CWebView::OnPopupShow(CefRefPtr<CefBrowser> browser, bool show)
 {
     std::lock_guard<std::mutex> lock{m_RenderData.dataMutex};
     m_RenderData.popupShown = show;
+    m_Shared.SetPopup(show, m_RenderData.popupRect.x, m_RenderData.popupRect.y);
 
     // Free popup buffer memory if hidden
     if (!show)
         m_RenderData.popupBuffer.reset();
+
+    m_RenderData.fullDirty = true;
+    m_RenderData.changed = true;
 }
 
 ////////////////////////////////////////////////////////////////////
@@ -1052,6 +1039,9 @@ void CWebView::OnPopupSize(CefRefPtr<CefBrowser> browser, const CefRect& rect)
 
     // Update rect
     m_RenderData.popupRect = rect;
+    m_Shared.SetPopup(m_RenderData.popupShown, rect.x, rect.y);
+    m_RenderData.fullDirty = true;
+    m_RenderData.changed = true;
 
     // Note: Don't allocate buffer here - OnPaint may provide different dimensions
     // Buffer allocation moved to OnPaint to prevent dimension mismatch
@@ -1066,6 +1056,50 @@ void CWebView::OnPopupSize(CefRefPtr<CefBrowser> browser, const CefRect& rect)
 ////////////////////////////////////////////////////////////////////
 void CWebView::OnPaint(CefRefPtr<CefBrowser> browser, CefRenderHandler::PaintElementType paintType, const CefRenderHandler::RectList& dirtyRects,
                        const void* buffer, int width, int height)
+{
+    const STimed timed{g_llCefTicks};
+    if (paintType == PET_VIEW)
+        m_bSharedActive = false;
+    PaintBuffer(paintType, dirtyRects, buffer, width, height);
+}
+
+#ifndef MTA_MAETRO
+void CWebView::OnAcceleratedPaint(CefRefPtr<CefBrowser> browser, CefRenderHandler::PaintElementType paintType, const CefRenderHandler::RectList& dirtyRects,
+                                  const CefAcceleratedPaintInfo& info)
+{
+    if (m_bBeingDestroyed || !info.shared_texture_handle) [[unlikely]]
+        return;
+
+    const STimed timed{g_llCefTicks};
+    const auto&  v = info.extra.visible_rect;
+    const RECT   visible = {v.x, v.y, v.x + v.width, v.y + v.height};
+
+    if (!m_bSharedFailed)
+    {
+        const bool bOk = paintType == PET_POPUP ? m_Shared.OnPopupFrame(info.shared_texture_handle, visible)
+                                                : m_Shared.OnFrame(info.shared_texture_handle, visible);
+        if (bOk)
+        {
+            if (paintType == PET_VIEW)
+                m_bSharedActive = true;
+            return;
+        }
+        m_bSharedFailed = true;
+        m_bSharedActive = false;
+        CWebSharedFrames::Disable();
+        WriteDebugEvent("CM Turbo: panele prosto z karty wylaczone, nie udalo sie otworzyc obrazu strony");
+    }
+
+    int width = 0, height = 0;
+    if (CWebSharedFrames::ReadBack(info.shared_texture_handle, visible, m_ReadBack, width, height))
+    {
+        g_iReadBackFrames++;
+        PaintBuffer(paintType, {}, m_ReadBack.data(), width, height);
+    }
+}
+#endif
+
+void CWebView::PaintBuffer(CefRenderHandler::PaintElementType paintType, const CefRenderHandler::RectList& dirtyRects, const void* buffer, int width, int height)
 {
     if (m_bBeingDestroyed) [[unlikely]]
         return;
@@ -1114,62 +1148,75 @@ void CWebView::OnPaint(CefRefPtr<CefBrowser> browser, CefRenderHandler::PaintEle
         return;
     }
 
-    // Validate main frame buffer parameter
     if (!buffer || width <= 0 || height <= 0) [[unlikely]]
-    {
-        m_RenderData.changed = false;
-        m_RenderData.buffer = nullptr;
-        m_RenderData.dirtyRects.clear();
-        m_RenderData.dirtyRects.shrink_to_fit();
-        m_RenderData.cefThreadState = ECefThreadState::Running;
-        m_RenderData.cefThreadCv.notify_all();
         return;
-    }
 
-    // Check for integer overflow in size calculation
     constexpr auto maxDimension = INT_MAX / CEF_PIXEL_STRIDE;
     if (width > maxDimension || height > maxDimension) [[unlikely]]
-    {
-        m_RenderData.changed = false;
-        m_RenderData.buffer = nullptr;
-        m_RenderData.dirtyRects.clear();
-        m_RenderData.dirtyRects.shrink_to_fit();
-        m_RenderData.cefThreadState = ECefThreadState::Running;
-        m_RenderData.cefThreadCv.notify_all();
         return;
-    }
     if (static_cast<size_t>(width) > SIZE_MAX / (static_cast<size_t>(height) * CEF_PIXEL_STRIDE)) [[unlikely]]
-    {
-        m_RenderData.changed = false;
-        m_RenderData.buffer = nullptr;
-        m_RenderData.dirtyRects.clear();
-        m_RenderData.dirtyRects.shrink_to_fit();
-        m_RenderData.cefThreadState = ECefThreadState::Running;
-        m_RenderData.cefThreadCv.notify_all();
         return;
+
+    const size_t requiredSize = static_cast<size_t>(width) * static_cast<size_t>(height) * CEF_PIXEL_STRIDE;
+    const bool   bSizeChanged = !m_RenderData.buffer || m_RenderData.bufferSize != requiredSize || m_RenderData.width != width || m_RenderData.height != height;
+
+    if (bSizeChanged)
+    {
+        m_RenderData.buffer = std::make_unique<byte[]>(requiredSize);
+        m_RenderData.bufferSize = requiredSize;
     }
 
-    // Store render data
-    m_RenderData.buffer = buffer;
+    const auto* const source = static_cast<const byte*>(buffer);
+    auto* const       dest = m_RenderData.buffer.get();
+
+    if (bSizeChanged || dirtyRects.empty())
+    {
+        std::memcpy(dest, source, requiredSize);
+        m_RenderData.fullDirty = true;
+    }
+    else
+    {
+        const size_t pitch = static_cast<size_t>(width) * CEF_PIXEL_STRIDE;
+        for (const CefRect& r : dirtyRects)
+        {
+            const int x0 = std::max(0, r.x), y0 = std::max(0, r.y);
+            const int x1 = std::min(width, r.x + r.width), y1 = std::min(height, r.y + r.height);
+            if (x1 <= x0 || y1 <= y0)
+                continue;
+
+            if (x0 == 0 && x1 == width)
+            {
+                const size_t offset = static_cast<size_t>(y0) * pitch;
+                std::memcpy(dest + offset, source + offset, static_cast<size_t>(y1 - y0) * pitch);
+            }
+            else
+            {
+                const size_t rowBytes = static_cast<size_t>(x1 - x0) * CEF_PIXEL_STRIDE;
+                for (int y = y0; y < y1; ++y)
+                {
+                    const size_t offset = static_cast<size_t>(y) * pitch + static_cast<size_t>(x0) * CEF_PIXEL_STRIDE;
+                    std::memcpy(dest + offset, source + offset, rowBytes);
+                }
+            }
+
+            if (!m_RenderData.dirtyValid)
+            {
+                m_RenderData.dirty = CefRect(x0, y0, x1 - x0, y1 - y0);
+                m_RenderData.dirtyValid = true;
+            }
+            else
+            {
+                const int nx0 = std::min(m_RenderData.dirty.x, x0), ny0 = std::min(m_RenderData.dirty.y, y0);
+                const int nx1 = std::max(m_RenderData.dirty.x + m_RenderData.dirty.width, x1);
+                const int ny1 = std::max(m_RenderData.dirty.y + m_RenderData.dirty.height, y1);
+                m_RenderData.dirty = CefRect(nx0, ny0, nx1 - nx0, ny1 - ny0);
+            }
+        }
+    }
+
     m_RenderData.width = width;
     m_RenderData.height = height;
-    m_RenderData.dirtyRects = dirtyRects;
-    // Prevent vector capacity growth memory leak - shrink excess capacity
-    m_RenderData.dirtyRects.shrink_to_fit();
     m_RenderData.changed = true;
-
-    // Wait for the main thread to handle drawing the texture
-    m_RenderData.cefThreadState = ECefThreadState::Wait;
-    if (!m_RenderData.cefThreadCv.wait_for(lock, std::chrono::milliseconds(250), [&]() { return m_RenderData.cefThreadState == ECefThreadState::Running; }))
-    {
-        // Timed out - rendering is likely stalled or stopped
-        // Clear data to prevent UpdateTexture from using stale buffer and allow CEF to free it
-        m_RenderData.changed = false;
-        m_RenderData.buffer = nullptr;
-        m_RenderData.dirtyRects.clear();
-        m_RenderData.dirtyRects.shrink_to_fit();
-        m_RenderData.cefThreadState = ECefThreadState::Running;
-    }
 }
 
 ////////////////////////////////////////////////////////////////////
@@ -1234,6 +1281,21 @@ void CWebView::OnLoadError(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> fr
 // //
 //                                                                //
 ////////////////////////////////////////////////////////////////////
+void CWebView::OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser, TerminationStatus status, int error_code, const CefString& error_string)
+{
+    if (!browser || m_bBeingDestroyed)
+        return;
+    const DWORD dwNow = static_cast<DWORD>(GetTickCount32());
+    if (dwNow - m_dwCmlCrashWindow > 60000)
+    {
+        m_dwCmlCrashWindow = dwNow;
+        m_uiCmlCrashes = 0;
+    }
+    if (++m_uiCmlCrashes > 3)
+        return;
+    browser->Reload();
+}
+
 bool CWebView::OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, bool userGesture, bool isRedirect)
 {
     /*
@@ -1379,7 +1441,7 @@ void CWebView::OnBeforeClose(CefRefPtr<CefBrowser> browser)
             pWebCore->SetFocusedWebView(nullptr);
     }
 
-    m_pWebView = nullptr;
+    SetCefBrowser(nullptr);
 }
 
 ////////////////////////////////////////////////////////////////////
@@ -1421,16 +1483,34 @@ bool CWebView::OnBeforePopup(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> 
 // https://magpcss.org/ceforum/apidocs3/projects/(default)/CefLifeSpanHandler.html#OnAfterCreated(CefRefPtr<CefBrowser>) //
 //                                                                //
 ////////////////////////////////////////////////////////////////////
+namespace
+{
+    class CDeferredCloseTask : public CefTask
+    {
+    public:
+        explicit CDeferredCloseTask(CefRefPtr<CefBrowser> browser) : m_Browser(browser) {}
+        void Execute() override
+        {
+            if (m_Browser)
+                m_Browser->GetHost()->CloseBrowser(true);
+        }
+
+    private:
+        CefRefPtr<CefBrowser> m_Browser;
+        IMPLEMENT_REFCOUNTING(CDeferredCloseTask);
+    };
+}
+
 void CWebView::OnAfterCreated(CefRefPtr<CefBrowser> browser)
 {
     if (m_bBeingDestroyed)
     {
-        browser->GetHost()->CloseBrowser(true);
+        CefPostTask(TID_UI, new CDeferredCloseTask(browser));
         return;
     }
 
     // Set web view reference
-    m_pWebView = browser;
+    SetCefBrowser(browser);
 
     // Call created event callback
     QueueBrowserEvent("OnAfterCreated", [](CWebBrowserEventsInterface* iface) { iface->Events_OnCreated(); });

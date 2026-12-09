@@ -33,6 +33,7 @@ public:
 
 protected:
     SString _ShowCrashFailDialog();
+    void    CmlQueueRejoin();
     SString _CheckForWerCrash();
     SString _CheckOnRestartCommand();
     SString _MaybeSwitchToTempExe();

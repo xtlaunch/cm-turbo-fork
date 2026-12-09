@@ -31,14 +31,16 @@ public:
     template <class T>
     void ReadBuffer(T* pDestination)
     {
-        const std::uint32_t u32ReadOffset = m_u32BytesReadFromBuffer;
-        m_u32BytesReadFromBuffer += sizeof(T);
-        *pDestination = *reinterpret_cast<T*>(m_buffer.data() + u32ReadOffset);
+        ReadBytes(pDestination, sizeof(T));
     }
 
     void ReadBytes(void* pDestination, const std::uint32_t u32BytesToRead);
+    void ReadBytesCapped(void* pDestination, const std::uint32_t u32DestinationSize, const std::uint32_t u32BytesToRead);
     void ReadStringNullTerminated(char* pDestination, const std::uint32_t u32BytesToRead);
+    void ReadStringCapped(char* pDestination, const std::uint32_t u32DestinationSize, const std::uint32_t u32BytesToRead);
     void SkipBytes(const std::uint32_t u32BytesToSkip);
+    bool CmlOverrun() const noexcept { return m_bCmlOverrun; }
+    void CmlSetOverrun() noexcept { m_bCmlOverrun = true; }
 
     std::uint32_t GetRemainingBytesCount() const noexcept
     {
@@ -51,4 +53,5 @@ public:
 private:
     SString       m_buffer;
     std::uint32_t m_u32BytesReadFromBuffer;
+    bool          m_bCmlOverrun = false;
 };

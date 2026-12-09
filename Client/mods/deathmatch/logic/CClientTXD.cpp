@@ -70,11 +70,17 @@ bool CClientTXD::AddClothingTexture(const std::string& modelName)
             return false;
     }
 
-    return g_pGame->GetRenderWare()->ClothesAddFile(m_FileData.data(), m_FileData.size(), modelName.c_str());
+    if (!g_pGame->GetRenderWare()->ClothesAddFile(m_FileData.data(), m_FileData.size(), modelName.c_str()))
+        return false;
+
+    m_bUsingFileDataForClothes = true;
+    return true;
 }
 
 bool CClientTXD::Import(unsigned short usModelID)
 {
+    g_pCore->CmlModel("TXD", usModelID);
+
     if (usModelID >= CLOTHES_TEX_ID_FIRST && usModelID <= CLOTHES_TEX_ID_LAST)
     {
         if (m_FileData.empty() && m_bIsRawData)
@@ -204,11 +210,12 @@ bool CClientTXD::GetFilenameToUse(SString& strOutFilename)
     strOutFilename = m_strFilename;
 
     // Should we try to reduce the size of this txd?
-    if (g_pCore->GetRightSizeTxdEnabled())
+    const unsigned int uiCmlLimit = g_pCore->CmlTextureLimit();
+    if (uiCmlLimit)
     {
         // See if previously shrunk result exists
         SString strLargeSha256 = GenerateSha256HexStringFromFile(m_strFilename);
-        SString strShrunkFilename = PathJoin(ExtractPath(m_strFilename), SString("_3_%s", *strLargeSha256.Left(32)));
+        SString strShrunkFilename = PathJoin(ExtractPath(m_strFilename), uiCmlLimit == 256 ? SString("_3_%s", *strLargeSha256.Left(32)) : SString("_%u_%s", uiCmlLimit, *strLargeSha256.Left(32)));
         uint    uiShrunkSize = (uint)FileSize(strShrunkFilename);
         if (uiShrunkSize >= 128)
         {
@@ -237,7 +244,7 @@ bool CClientTXD::GetFilenameToUse(SString& strOutFilename)
         }
 
         // See if txd should be shrunk
-        if (g_pGame->GetRenderWare()->RightSizeTxd(m_strFilename, strShrunkFilename, 256))
+        if (g_pGame->GetRenderWare()->RightSizeTxd(m_strFilename, strShrunkFilename, uiCmlLimit))
         {
             // Yes
             strOutFilename = strShrunkFilename;

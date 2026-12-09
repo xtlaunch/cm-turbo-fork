@@ -42,8 +42,14 @@ public:
     virtual ~CProxyDirect3DIndexBuffer();
 
     IDirect3DIndexBuffer9* GetOriginal() { return m_pOriginal; }
+    static CProxyDirect3DIndexBuffer* FromInterface(void* pInterface)
+    {
+        return pInterface && *static_cast<void**>(pInterface) == ms_pVTable ? static_cast<CProxyDirect3DIndexBuffer*>(static_cast<IDirect3DIndexBuffer9*>(pInterface)) : nullptr;
+    }
 
 protected:
+    inline static void* ms_pVTable = nullptr;
+
     IDirect3DIndexBuffer9*                  m_pOriginal;
     int                                     m_iMemUsed;
     DWORD                                   m_dwUsage;

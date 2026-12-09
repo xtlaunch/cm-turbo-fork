@@ -10,8 +10,12 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "CmlStartTimer.h"
 #include <game/CGame.h>
 #include <game/CSettings.h>
+#include "CCmlSettings.h"
+#include "CCmlAccount.h"
+#include "DXHook/CWorldLook.h"
 #include <Accctrl.h>
 #include <Aclapi.h>
 #include <filesystem>
@@ -30,6 +34,8 @@
 #include <ServerBrowser/CServerCache.h>
 #include "CDiscordRichPresence.h"
 #include "CSteamClient.h"
+#include "CCmlMenuWeb.h"
+#include "CCmlDiag.h"
 #include "CCrashDumpWriter.h"
 #include "FastFailCrashHandler/WerCrashHandler.h"
 
@@ -99,6 +105,7 @@ static HMODULE WINAPI SkipDirectPlay_LoadLibraryA(LPCSTR fileName)
 
 CCore::CCore()
 {
+    CmlStartMark("CCore start");
     // Initialize the global pointer
     g_pCore = this;
 
@@ -134,6 +141,7 @@ CCore::CCore()
 
     // Create the mod manager
     m_pModManager = new CModManager;
+    m_pModManager->WarmFiles();
 
     CCrashDumpWriter::SetHandlers();
 
@@ -196,6 +204,8 @@ CCore::CCore()
 CCore::~CCore()
 {
     WriteDebugEvent("CCore::~CCore");
+    CCmlDiag::SavedPulse(true);
+    CCmlDiag::StopFreezeWatch();
 
     if constexpr (bFreezeWatchdogEnabledInCurrentBuild)
         StopWatchdogThread();
@@ -684,9 +694,7 @@ void CCore::ApplyGameSettings()
     CVARS_GET("dynamic_ped_shadows", bVal);
     pGameSettings->SetDynamicPedShadowsEnabled(bVal);
     pController->SetVerticalAimSensitivityRawValue(CVARS_GET_VALUE<float>("vertical_aim_sensitivity"));
-    CVARS_GET("mastervolume", fVal);
-    pGameSettings->SetRadioVolume(pGameSettings->GetRadioVolume() * fVal);
-    pGameSettings->SetSFXVolume(pGameSettings->GetSFXVolume() * fVal);
+    CCmlSettings::ApplyVolumes(false);
 }
 
 void CCore::SetConnected(bool bConnected)
@@ -745,6 +753,9 @@ void CCore::ShowMessageBox(const char* szTitle, const char* szText, unsigned int
 {
     RemoveMessageBox();
 
+    if (CCmlMenuWeb::ShowDialog(szTitle ? szTitle : "", szText ? szText : "", uiFlags, ResponseHandler))
+        return;
+
     // Create the message box
     m_pMessageBox = m_pGUI->CreateMessageBox(szTitle, szText, uiFlags);
     if (ResponseHandler)
@@ -756,6 +767,7 @@ void CCore::ShowMessageBox(const char* szTitle, const char* szText, unsigned int
 
 void CCore::RemoveMessageBox(bool bNextFrame)
 {
+    CCmlMenuWeb::HideDialog();
     if (bNextFrame)
     {
         m_bDestroyMessageBox = true;
@@ -775,6 +787,8 @@ void CCore::RemoveMessageBox(bool bNextFrame)
 //
 void CCore::ShowErrorMessageBox(const SString& strTitle, SString strMessage, const SString& strTroubleLink)
 {
+    if (CCmlMenuWeb::ShowDialog(strTitle, strMessage, MB_BUTTON_OK | MB_ICON_ERROR, nullptr))
+        return;
     if (strTroubleLink.empty())
     {
         CCore::GetSingleton().ShowMessageBox(strTitle, strMessage, MB_BUTTON_OK | MB_ICON_ERROR);
@@ -894,6 +908,9 @@ void CCore::ApplyHooks2()
         if (!CCore::GetSingleton().AreModulesLoaded())
         {
             CCore::GetSingleton().SetModulesLoaded(true);
+            CmlStartMark("przed dodatkami");
+            CCmlSettings::LoadAddons();
+            CmlStartMark("dodatki wczytane");
             CCore::GetSingleton().CreateNetwork();
             CCore::GetSingleton().CreateGame();
             CCore::GetSingleton().CreateMultiplayer();
@@ -929,6 +946,7 @@ void CCore::SetCenterCursor(bool bEnabled)
 ////////////////////////////////////////////////////////////////////////
 void LoadModule(CModuleLoader& m_Loader, const SString& strName, const SString& strModuleName)
 {
+    CmlStartMark("ladowanie " + strName.ToLower());
     WriteDebugEvent("Loading " + strName.ToLower());
 
     // Ensure DllDirectory has not been changed
@@ -1002,6 +1020,7 @@ T* InitModule(CModuleLoader& m_Loader, const SString& strName, const SString& st
     // Restore current directory
     SetCurrentDirectory(strSavedCwd);
 
+    CmlStartMark(strName.ToLower() + " gotowy");
     WriteDebugEvent(strName + " initialized.");
     return pResult;
 }
@@ -1045,6 +1064,8 @@ void CCore::DeinitGUI()
 void CCore::InitGUI(IDirect3DDevice9* pDevice)
 {
     m_pGUI = InitModule<CGUI>(m_GUIModule, "GUI", "InitGUIInterface", pDevice);
+
+    CCmlSettings::ApplyPerfSched();
 
     // Apply CPU affinity here (GTA allocates threads on startup, so we have to do it here instead of earlier)
     bool affinity = CVARS_GET_VALUE<bool>("process_cpu_affinity");
@@ -1274,23 +1295,70 @@ bool CCore::IsWindowMinimized()
     return m_bIsWindowMinimized;
 }
 
+const volatile bool* CCore::CmlProfFlag()
+{
+    return &CCmlFrameProf::g_bActive;
+}
+
+void CCore::CmlProfBegin(int iSection, int iTag)
+{
+    CCmlFrameProf::Begin(iSection, iTag);
+}
+
+void CCore::CmlProfEnd()
+{
+    CCmlFrameProf::End();
+}
+
+int CCore::CmlProfTag(const char* szName)
+{
+    return CCmlFrameProf::Tag(szName);
+}
+
+void CCore::CmlDiskWait(bool bBegin)
+{
+    CCmlDiag::DiskWait(bBegin);
+}
+
 void CCore::DoPreFramePulse()
 {
     TIMING_CHECKPOINT("+CorePreFrame");
+
+    CCmlDiag::Beat();
+    CCmlDiag::SavedPulse(false);
+    CCmlSettings::Pulse();
 
     if constexpr (bFreezeWatchdogEnabledInCurrentBuild)
         UpdateWatchdogHeartbeat();
 
     m_pKeyBinds->DoPreFramePulse();
 
-    // Notify the mod manager
+    CCmlFrameProf::Begin(CCmlFrameProf::MTA_PULSE, -1);
     m_pModManager->DoPulsePreFrame();
+    CCmlFrameProf::End();
 
     m_pLocalGUI->DoPulse();
 
     CCrashDumpWriter::UpdateCounters();
 
     TIMING_CHECKPOINT("-CorePreFrame");
+}
+
+static void CmlForceForeground(HWND hWnd)
+{
+    if (!hWnd || !IsWindow(hWnd) || GetForegroundWindow() == hWnd)
+        return;
+    const HWND  hFg = GetForegroundWindow();
+    const DWORD dwFg = hFg ? GetWindowThreadProcessId(hFg, nullptr) : 0;
+    const DWORD dwMe = GetCurrentThreadId();
+    const bool  bAttached = dwFg && dwFg != dwMe && AttachThreadInput(dwMe, dwFg, TRUE);
+    if (IsIconic(hWnd))
+        ShowWindow(hWnd, SW_RESTORE);
+    BringWindowToTop(hWnd);
+    SetForegroundWindow(hWnd);
+    SetFocus(hWnd);
+    if (bAttached)
+        AttachThreadInput(dwMe, dwFg, FALSE);
 }
 
 void CCore::DoPostFramePulse()
@@ -1309,6 +1377,7 @@ void CCore::DoPostFramePulse()
     if (bFirstPulse)
     {
         bFirstPulse = false;
+        CmlForceForeground(GetHookedWindow());
 
         // Validate CVARS
         CClientVariables::GetSingleton().ValidateValues();
@@ -1334,8 +1403,21 @@ void CCore::DoPostFramePulse()
 
         if (m_menuFrame == 1)
         {
+            CCmlSettings::ApplyVolumes(true);
+            if (GetApplicationSetting("cml-fardraw-off-v1").empty())
+            {
+                SetApplicationSetting("cml-fardraw-off-v1", "1");
+                CVARS_SET("cml_far_draw", false);
+            }
+            CCmlSettings::ApplyFarDraw();
+            CCmlSettings::ApplyVehicleOptimization();
+            CCmlSettings::AddonsBooted();
+            CmlStartMark("pierwsza klatka menu");
+            GetMaxStreamingMemory();
             WatchDogCompletedSection("L2");  // gta_sa.set seems ok
             WatchDogCompletedSection("L3");  // No hang on startup
+
+            CCmlDiag::StartFreezeWatch();
 
             // Start watchdog thread now that initial loading is complete
             if constexpr (bFreezeWatchdogEnabledInCurrentBuild)
@@ -1385,8 +1467,8 @@ void CCore::DoPostFramePulse()
         if (m_menuFrame >= 75 && m_requestNewNickname && GetLocalGUI()->GetMainMenu()->IsVisible() && !GetLocalGUI()->GetMainMenu()->IsFading() &&
             !GetLocalGUI()->GetMainMenu()->GetQuestionWindow()->IsVisible())
         {
-            // Request a new nickname if we're waiting for one
-            GetLocalGUI()->GetMainMenu()->GetSettingsWindow()->RequestNewNickname();
+            if (!CCmlMenuWeb::RequestNick())
+                GetLocalGUI()->GetMainMenu()->GetSettingsWindow()->RequestNewNickname();
             m_requestNewNickname = false;
         }
     }
@@ -1404,13 +1486,21 @@ void CCore::DoPostFramePulse()
 
     GetJoystickManager()->DoPulse();  // Note: This may indirectly call CMessageLoopHook::ProcessMessage
     m_pKeyBinds->DoPostFramePulse();
+    CCmlAccount::PulseStats();
 
     if (m_pWebCore)
+    {
+        CCmlFrameProf::Begin(CCmlFrameProf::CEF, -1);
         m_pWebCore->DoPulse();
+        CCmlFrameProf::End();
+    }
 
-    // Notify the mod manager and the connect manager
+    CCmlFrameProf::Pulse();
+
     TIMING_CHECKPOINT("-CorePostFrame1");
+    CCmlFrameProf::Begin(CCmlFrameProf::MTA_PULSE, -1);
     m_pModManager->DoPulsePostFrame();
+    CCmlFrameProf::End();
     TIMING_CHECKPOINT("+CorePostFrame2");
     GetMemStats()->Draw();
     GetGraphStats()->Draw();
@@ -1459,11 +1549,24 @@ void CCore::OnModUnload()
     ResetChatboxCharacterLimit();
 }
 
+static void CmlVehicleStats(const char*)
+{
+    std::vector<SString> lines;
+    CCore::GetSingleton().GetMultiplayer()->GetVehicleStats().Split("\n", lines);
+    for (const SString& line : lines)
+        if (!line.empty())
+            CCore::GetSingleton().GetConsole()->Echo(line);
+}
+
 void CCore::RegisterCommands()
 {
     // m_pCommands->Add ( "e", CCommandFuncs::Editor );
     // m_pCommands->Add ( "clear", CCommandFuncs::Clear );
     m_pCommands->Add("help", _("this help screen"), CCommandFuncs::Help);
+    m_pCommands->Add("cml_bench", "mierzy czesci klatki przez 10 sekund", [](const char*) {
+        if (CCore::GetSingleton().IsConnected())
+            CCmlFrameProf::Start(10);
+    });
     m_pCommands->Add("exit", _("exits the application"), CCommandFuncs::Exit);
     m_pCommands->Add("quit", _("exits the application"), CCommandFuncs::Exit);
     m_pCommands->Add("ver", _("shows the version"), CCommandFuncs::Ver);
@@ -1495,11 +1598,13 @@ void CCore::RegisterCommands()
 
     m_pCommands->Add("test", "", CCommandFuncs::Test);
     m_pCommands->Add("showmemstat", _("shows the memory statistics"), CCommandFuncs::ShowMemStat);
+    m_pCommands->Add("cefstat", "", CCommandFuncs::CefStat);
     m_pCommands->Add("showframegraph", _("shows the frame timing graph"), CCommandFuncs::ShowFrameGraph);
     m_pCommands->Add("jinglebells", "", CCommandFuncs::JingleBells);
     m_pCommands->Add("fakelag", "", CCommandFuncs::FakeLag);
 
     m_pCommands->Add("reloadnews", _("for developers: reload news"), CCommandFuncs::ReloadNews);
+    m_pCommands->Add("vehstats", "statystyki rysowania pojazdow", CmlVehicleStats);
 }
 
 void CCore::SwitchRenderWindow(HWND hWnd, HWND hWndInput)
@@ -1557,6 +1662,9 @@ void CCore::Quit(bool bInstantly)
     if (bInstantly)
     {
         AddReportLog(7101, "Core - Quit");
+        CCmlSettings::Flush();
+        CCmlDiag::SavedPulse(true);
+        CCmlDiag::StopFreezeWatch();
         // Show that we are quiting (for the crash dump filename)
         SetApplicationSettingInt("last-server-ip", 1);
 
@@ -1872,6 +1980,43 @@ void CCore::UpdateRecentlyPlayed()
     CCore::GetSingleton().SaveConfig();
 }
 
+bool CCore::CmlTransfer(bool bVisible, uint64_t uiDone, uint64_t uiTotal)
+{
+    return CCmlMenuWeb::SetTransfer(bVisible, uiDone, uiTotal);
+}
+
+void CCore::CmlTrail(const char* szText, const char* szName, int iNumber)
+{
+    CCmlDiag::Trail(szText, szName, iNumber);
+}
+
+void CCore::CmlModel(const char* szKind, int iModel)
+{
+    CCmlDiag::Model(szKind, iModel);
+}
+
+void CCore::CmlScriptProbe(bool (*pProbe)(char* szOut, unsigned int uiSize, bool bLive))
+{
+    CCmlDiag::SetScriptProbe(pProbe);
+}
+
+void CCore::CmlSaved(const char* szKind, int iModel, const char* szResource, const char* szFile)
+{
+    CCmlDiag::Saved(szKind, iModel, szResource, szFile);
+}
+
+void CCore::CmlModelOwner(bool (*pOwner)(int iModel, char* szOut, unsigned int uiSize))
+{
+    CCmlDiag::SetModelOwner(pOwner);
+}
+
+SString CCore::CmlTakeJoinTicket()
+{
+    const SString strTicket = CCmlAccount::JoinTicket();
+    CCmlAccount::CancelJoin();
+    return strTicket;
+}
+
 void CCore::OnPostColorFilterRender()
 {
     if (!CGraphics::GetSingleton().HasLine3DPostFXQueueItems() && !CGraphics::GetSingleton().HasPrimitive3DPostFXQueueItems())
@@ -2018,6 +2163,8 @@ void CCore::ApplyFrameRateLimit(uint uiOverrideRate)
     m_bDoneFrameRateLimit = true;
 
     uint uiUseRate = uiOverrideRate != -1 ? uiOverrideRate : m_uiFrameRateLimit;
+    if (IsConnected() && !IsFocused() && CVARS_GET_VALUE<bool>("cml_bg_fps") && (uiUseRate == 0 || uiUseRate > 30))
+        uiUseRate = 30;
 
     if (uiUseRate > 0)
     {
@@ -2046,6 +2193,7 @@ void CCore::ApplyQueuedFrameRateLimit()
         // Calc required time in ms between frames
         const double dTargetTimeToUse = 1000.0 / m_uiQueuedFrameRate;
 
+        CCmlFrameProf::Begin(CCmlFrameProf::LIMITER, -1);
         while (true)
         {
             // See if we need to wait
@@ -2055,6 +2203,7 @@ void CCore::ApplyQueuedFrameRateLimit()
             if (dSpare >= 10.0)
                 Sleep(1);
         }
+        CCmlFrameProf::End();
         m_FrameRateTimer.Reset();
         TIMING_GRAPH("Limiter");
     }
@@ -2128,6 +2277,10 @@ void CCore::OnPreFxRender()
 //
 void CCore::OnPreHUDRender()
 {
+    static_cast<CRenderItemManager*>(CGraphics::GetSingleton().GetRenderItemManager())->FinishWorldUpscale(true);
+    WorldLook::Apply(CGraphics::GetSingleton().GetDevice());
+    WorldLook::ApplyFxaa(CGraphics::GetSingleton().GetDevice());
+
     const uint uiNow = GetTickCount32();
     if (uiNow >= m_uiNextRenderTargetRetryTime)
     {
@@ -2195,7 +2348,7 @@ void CCore::CalculateStreamingMemoryRange()
     float fMaxAmount = EvalSamplePosition<float>(maxPoints, NUMELMS(maxPoints), iSystemRamMB);
 
     // Scale max if gta3.img is over 1GB
-    SString strGta3imgFilename = PathJoin(GetLaunchPath(), "models", "gta3.img");
+    SString strGta3imgFilename = PathJoin(SString(g_gtaDirectory.u8string()), "models", "gta3.img");
     uint    uiFileSizeMB = FileSize(strGta3imgFilename) / 0x100000LL;
     float   fSizeScale = UnlerpClamped(1024, uiFileSizeMB, 2048);
     fMaxAmount += fMaxAmount * fSizeScale;
@@ -2210,8 +2363,30 @@ void CCore::CalculateStreamingMemoryRange()
     // Apply gap limit
     fMinAmount = fMaxAmount - std::max(fMaxAmount - fMinAmount, 32.f);
 
+    const float fOldMax = fMaxAmount;
+    if (iSystemRamMB >= 16384 && iVideoMemoryMB >= 4096)
+        fMaxAmount = std::max(fMaxAmount, 1024.f);
+    else if (iSystemRamMB >= 8192 && iVideoMemoryMB >= 2048)
+        fMaxAmount = std::max(fMaxAmount, 768.f);
+    else if (iSystemRamMB >= 4096 && iVideoMemoryMB >= 1024)
+        fMaxAmount = std::max(fMaxAmount, 512.f);
+
     m_fMinStreamingMemory = fMinAmount;
     m_fMaxStreamingMemory = fMaxAmount;
+
+    if (fMaxAmount > fOldMax && GetApplicationSetting("cml-stream-v2").empty())
+    {
+        SetApplicationSetting("cml-stream-v2", "1");
+        const int iCurrent = CVARS_GET_VALUE<int>("streaming_memory");
+        if (iCurrent >= static_cast<int>(fOldMax) - 1 || iCurrent <= 50)
+            CVARS_SET("streaming_memory", static_cast<int>(fMaxAmount));
+    }
+    if (fMaxAmount >= 1024.f && GetApplicationSetting("cml-stream-v3").empty())
+    {
+        SetApplicationSetting("cml-stream-v3", "1");
+        if (CVARS_GET_VALUE<int>("streaming_memory") >= 767)
+            CVARS_SET("streaming_memory", static_cast<int>(fMaxAmount));
+    }
 }
 
 //
@@ -2545,6 +2720,27 @@ bool CCore::GetRightSizeTxdEnabled()
     return false;
 }
 
+unsigned int CCore::CmlTextureLimit()
+{
+    if (CVARS_GET_VALUE<bool>("cml_weak"))
+        return 256;
+    switch (CVARS_GET_VALUE<int>("cml_tex"))
+    {
+        case 1:
+            return 0;
+        case 2:
+            return 512;
+        case 3:
+            return 256;
+    }
+    if (GetRightSizeTxdEnabled())
+        return 256;
+    const int iVideoMemoryMB = g_pDeviceState->AdapterState.InstalledMemoryKB / 1024;
+    if (iVideoMemoryMB > 0 && iVideoMemoryMB <= 2048)
+        return 512;
+    return 0;
+}
+
 SString CCore::GetBlueCopyrightString()
 {
     SString strCopyright = BLUE_COPYRIGHT_STRING;
@@ -2568,8 +2764,9 @@ bool CCore::IsUsingCustomStreamingMemorySize()
 // Streaming memory size used [In Bytes]
 size_t CCore::GetStreamingMemory()
 {
-    return IsUsingCustomStreamingMemorySize() ? m_CustomStreamingMemoryLimitBytes
-                                              : CVARS_GET_VALUE<size_t>("streaming_memory") * 1024 * 1024;  // MB to B conversion
+    const size_t uiBytes = IsUsingCustomStreamingMemorySize() ? m_CustomStreamingMemoryLimitBytes
+                                                              : CVARS_GET_VALUE<size_t>("streaming_memory") * 1024 * 1024;
+    return m_CmlStreamingCapBytes && m_CmlStreamingCapBytes < uiBytes ? m_CmlStreamingCapBytes : uiBytes;
 }
 
 // Discord rich presence

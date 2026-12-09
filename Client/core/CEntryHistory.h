@@ -82,6 +82,17 @@ public:
             item.Reset();
     }
 
+    unsigned int GetRevision() const { return m_uiRevision; }
+
+    std::vector<SString> GetOldestFirst() const
+    {
+        std::vector<SString> result;
+        result.reserve(m_entries.size());
+        for (auto iter = m_entries.rbegin(); iter != m_entries.rend(); ++iter)
+            result.push_back(iter->entry);
+        return result;
+    }
+
     // Return the size of history
     int Size() const { return m_entries.size(); }
 
@@ -91,6 +102,8 @@ private:
 
     // Maximum amount of entries before we start deleting from the end
     unsigned int m_maxEntries;
+
+    unsigned int m_uiRevision = 1;
 
     // Output filename to save history to
     SString m_outFilename;

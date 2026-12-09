@@ -19,6 +19,56 @@
 #define MIN_CLIENT_REQ_DXSETRENDERTARGET_CALL_RESTRICTIONS "1.3.0-9.04431"
 extern bool g_bAllowAspectRatioAdjustment;
 
+namespace
+{
+    constexpr int CML_VERTEX_MAX = 8;
+
+    int CmlReadVertex(lua_State* luaVM, int iIndex, double* pOut)
+    {
+        const int iLen = static_cast<int>(lua_objlen(luaVM, iIndex));
+        if (iLen > 0 && iLen <= CML_VERTEX_MAX)
+        {
+            int i = 1;
+            for (; i <= iLen; i++)
+            {
+                lua_rawgeti(luaVM, iIndex, i);
+                const bool bNumber = lua_type(luaVM, -1) == LUA_TNUMBER;
+                if (bNumber)
+                    pOut[i - 1] = lua_tonumber(luaVM, -1);
+                lua_pop(luaVM, 1);
+                if (!bNumber)
+                    break;
+            }
+            if (i > iLen)
+            {
+                lua_pushinteger(luaVM, iLen);
+                if (lua_next(luaVM, iIndex) == 0)
+                    return iLen;
+                lua_pop(luaVM, 2);
+            }
+        }
+        int iCount = 0;
+        for (lua_pushnil(luaVM); lua_next(luaVM, iIndex) != 0; lua_pop(luaVM, 1))
+        {
+            if (lua_type(luaVM, -1) == LUA_TNUMBER)
+            {
+                if (iCount < CML_VERTEX_MAX)
+                    pOut[iCount] = lua_tonumber(luaVM, -1);
+                iCount++;
+            }
+        }
+        return iCount;
+    }
+
+    template <typename T>
+    void CmlReserveVertices(lua_State* luaVM, const CScriptArgReader& argStream, size_t uiCurrent, std::vector<T>& vecVertices)
+    {
+        const int iLeft = lua_gettop(luaVM) - argStream.GetIndex() + 1;
+        if (iLeft > 0)
+            vecVertices.reserve(uiCurrent + std::min(iLeft, 65536));
+    }
+}
+
 void CLuaDrawingDefs::LoadFunctions()
 {
     constexpr static const std::pair<const char*, lua_CFunction> functions[]{
@@ -599,38 +649,55 @@ int CLuaDrawingDefs::DxDrawPrimitive3D(lua_State* luaVM)
     D3DPRIMITIVETYPE ePrimitiveType;
     auto             pVecVertices = new std::vector<PrimitiveVertice>();
     eRenderStage     renderStage{eRenderStage::POST_FX};
-    CScriptArgReader argStream(luaVM);
-    argStream.ReadEnumString(ePrimitiveType);
-    if (argStream.NextIsBool())
-        renderStage = argStream.ReadBool() ? eRenderStage::POST_GUI : eRenderStage::POST_FX;
-    else
-        argStream.ReadEnumString(renderStage, eRenderStage::POST_FX);
+    bool             bHasArgumentErrors{false};
 
-    std::vector<double> vecTableContent;
-
-    while (argStream.NextIsTable())
+    // Lua errors use longjmp, so leave this scope normally to release parser allocations before raising the error.
     {
-        vecTableContent.clear();
+        CScriptArgReader argStream(luaVM);
+        argStream.ReadEnumString(ePrimitiveType);
+        if (argStream.NextIsBool())
+            renderStage = argStream.ReadBool() ? eRenderStage::POST_GUI : eRenderStage::POST_FX;
+        else
+            argStream.ReadEnumString(renderStage, eRenderStage::POST_FX);
 
-        argStream.ReadNumberTable(vecTableContent);
-        switch (vecTableContent.size())
+        double vecTableContent[CML_VERTEX_MAX];
+        CmlReserveVertices(luaVM, argStream, pVecVertices->size(), *pVecVertices);
+
+        while (argStream.NextIsTable())
         {
-            case Primitive3DVerticeSizes::VERT_XYZ:
-                pVecVertices->push_back(PrimitiveVertice{static_cast<float>(vecTableContent[0]), static_cast<float>(vecTableContent[1]),
-                                                         static_cast<float>(vecTableContent[2]), (DWORD)0xFFFFFFFF});
-                break;
-            case Primitive3DVerticeSizes::VERT_XYZ_COLOR:
-                pVecVertices->push_back(PrimitiveVertice{static_cast<float>(vecTableContent[0]), static_cast<float>(vecTableContent[1]),
-                                                         static_cast<float>(vecTableContent[2]), static_cast<DWORD>(static_cast<int64_t>(vecTableContent[3]))});
-                break;
-            default:
-                argStream.SetCustomError(SString("Expected table with 3 or 4 numbers, got %i numbers", vecTableContent.size()).c_str());
-                break;
+            const int iVertexSize = CmlReadVertex(luaVM, argStream.GetIndex(), vecTableContent);
+            argStream.Skip(1);
+            switch (iVertexSize)
+            {
+                case Primitive3DVerticeSizes::VERT_XYZ:
+                    pVecVertices->push_back(PrimitiveVertice{static_cast<float>(vecTableContent[0]), static_cast<float>(vecTableContent[1]),
+                                                             static_cast<float>(vecTableContent[2]), (DWORD)0xFFFFFFFF});
+                    break;
+                case Primitive3DVerticeSizes::VERT_XYZ_COLOR:
+                    pVecVertices->push_back(PrimitiveVertice{static_cast<float>(vecTableContent[0]), static_cast<float>(vecTableContent[1]),
+                                                             static_cast<float>(vecTableContent[2]),
+                                                             static_cast<DWORD>(static_cast<int64_t>(vecTableContent[3]))});
+                    break;
+                default:
+                    argStream.SetCustomError(SString("Expected table with 3 or 4 numbers, got %i numbers", iVertexSize).c_str());
+                    break;
+            }
+        }
+
+        bHasArgumentErrors = argStream.HasErrors();
+        if (bHasArgumentErrors)
+        {
+            luaL_where(luaVM, 1);
+            lua_pushstring(luaVM, argStream.GetFullErrorMessage());
+            lua_concat(luaVM, 2);
         }
     }
 
-    if (argStream.HasErrors())
-        return luaL_error(luaVM, argStream.GetFullErrorMessage());
+    if (bHasArgumentErrors)
+    {
+        delete pVecVertices;
+        return lua_error(luaVM);
+    }
 
     if (g_pCore->GetGraphics()->IsValidPrimitiveSize(pVecVertices->size(), ePrimitiveType))
     {
@@ -652,43 +719,58 @@ int CLuaDrawingDefs::DxDrawMaterialPrimitive3D(lua_State* luaVM)
     auto             pVecVertices = new std::vector<PrimitiveMaterialVertice>();
     CClientMaterial* pMaterialElement;
     eRenderStage     renderStage{eRenderStage::POST_FX};
+    bool             bHasArgumentErrors{false};
 
-    CScriptArgReader argStream(luaVM);
-    argStream.ReadEnumString(ePrimitiveType);
-    MixedReadMaterialString(argStream, pMaterialElement);
-    if (argStream.NextIsBool())
-        renderStage = argStream.ReadBool() ? eRenderStage::POST_GUI : eRenderStage::POST_FX;
-    else
-        argStream.ReadEnumString(renderStage, eRenderStage::POST_FX);
-
-    std::vector<double> vecTableContent;
-
-    while (argStream.NextIsTable())
+    // Lua errors use longjmp, so leave this scope normally to release parser allocations before raising the error.
     {
-        vecTableContent.clear();
+        CScriptArgReader argStream(luaVM);
+        argStream.ReadEnumString(ePrimitiveType);
+        MixedReadMaterialString(argStream, pMaterialElement);
+        if (argStream.NextIsBool())
+            renderStage = argStream.ReadBool() ? eRenderStage::POST_GUI : eRenderStage::POST_FX;
+        else
+            argStream.ReadEnumString(renderStage, eRenderStage::POST_FX);
 
-        argStream.ReadNumberTable(vecTableContent);
-        switch (vecTableContent.size())
+        double vecTableContent[CML_VERTEX_MAX];
+        CmlReserveVertices(luaVM, argStream, pVecVertices->size(), *pVecVertices);
+
+        while (argStream.NextIsTable())
         {
-            case Primitive3DVerticeSizes::VERT_XYZ_UV:
-                pVecVertices->push_back(PrimitiveMaterialVertice{static_cast<float>(vecTableContent[0]), static_cast<float>(vecTableContent[1]),
-                                                                 static_cast<float>(vecTableContent[2]), (DWORD)0xFFFFFFFF,
-                                                                 static_cast<float>(vecTableContent[3]), static_cast<float>(vecTableContent[4])});
-                break;
-            case Primitive3DVerticeSizes::VERT_XYZ_COLOR_UV:
-                pVecVertices->push_back(PrimitiveMaterialVertice{static_cast<float>(vecTableContent[0]), static_cast<float>(vecTableContent[1]),
-                                                                 static_cast<float>(vecTableContent[2]),
-                                                                 static_cast<DWORD>(static_cast<int64_t>(vecTableContent[3])),
-                                                                 static_cast<float>(vecTableContent[4]), static_cast<float>(vecTableContent[5])});
-                break;
-            default:
-                argStream.SetCustomError(SString("Expected table with 5 or 6 numbers, got %i numbers", vecTableContent.size()).c_str());
-                break;
+            const int iVertexSize = CmlReadVertex(luaVM, argStream.GetIndex(), vecTableContent);
+            argStream.Skip(1);
+            switch (iVertexSize)
+            {
+                case Primitive3DVerticeSizes::VERT_XYZ_UV:
+                    pVecVertices->push_back(PrimitiveMaterialVertice{static_cast<float>(vecTableContent[0]), static_cast<float>(vecTableContent[1]),
+                                                                     static_cast<float>(vecTableContent[2]), (DWORD)0xFFFFFFFF,
+                                                                     static_cast<float>(vecTableContent[3]), static_cast<float>(vecTableContent[4])});
+                    break;
+                case Primitive3DVerticeSizes::VERT_XYZ_COLOR_UV:
+                    pVecVertices->push_back(PrimitiveMaterialVertice{static_cast<float>(vecTableContent[0]), static_cast<float>(vecTableContent[1]),
+                                                                     static_cast<float>(vecTableContent[2]),
+                                                                     static_cast<DWORD>(static_cast<int64_t>(vecTableContent[3])),
+                                                                     static_cast<float>(vecTableContent[4]), static_cast<float>(vecTableContent[5])});
+                    break;
+                default:
+                    argStream.SetCustomError(SString("Expected table with 5 or 6 numbers, got %i numbers", iVertexSize).c_str());
+                    break;
+            }
+        }
+
+        bHasArgumentErrors = argStream.HasErrors();
+        if (bHasArgumentErrors)
+        {
+            luaL_where(luaVM, 1);
+            lua_pushstring(luaVM, argStream.GetFullErrorMessage());
+            lua_concat(luaVM, 2);
         }
     }
 
-    if (argStream.HasErrors())
-        return luaL_error(luaVM, argStream.GetFullErrorMessage());
+    if (bHasArgumentErrors)
+    {
+        delete pVecVertices;
+        return lua_error(luaVM);
+    }
 
     if (g_pCore->GetGraphics()->IsValidPrimitiveSize(pVecVertices->size(), ePrimitiveType))
     {
@@ -709,35 +791,51 @@ int CLuaDrawingDefs::DxDrawPrimitive(lua_State* luaVM)
     D3DPRIMITIVETYPE ePrimitiveType;
     auto             pVecVertices = new std::vector<PrimitiveVertice>();
     bool             bPostGUI;
+    bool             bHasArgumentErrors{false};
 
-    CScriptArgReader argStream(luaVM);
-    argStream.ReadEnumString(ePrimitiveType);
-    argStream.ReadBool(bPostGUI);
-
-    std::vector<double> vecTableContent;
-
-    while (argStream.NextIsTable())
+    // Lua errors use longjmp, so leave this scope normally to release parser allocations before raising the error.
     {
-        vecTableContent.clear();
+        CScriptArgReader argStream(luaVM);
+        argStream.ReadEnumString(ePrimitiveType);
+        argStream.ReadBool(bPostGUI);
 
-        argStream.ReadNumberTable(vecTableContent);
-        switch (vecTableContent.size())
+        double vecTableContent[CML_VERTEX_MAX];
+        CmlReserveVertices(luaVM, argStream, pVecVertices->size(), *pVecVertices);
+
+        while (argStream.NextIsTable())
         {
-            case PrimitiveVerticeSizes::VERT_XY:
-                pVecVertices->push_back(PrimitiveVertice{static_cast<float>(vecTableContent[0]), static_cast<float>(vecTableContent[1]), 0, (DWORD)0xFFFFFFFF});
-                break;
-            case PrimitiveVerticeSizes::VERT_XY_COLOR:
-                pVecVertices->push_back(PrimitiveVertice{static_cast<float>(vecTableContent[0]), static_cast<float>(vecTableContent[1]), 0,
-                                                         static_cast<DWORD>(static_cast<int64_t>(vecTableContent[2]))});
-                break;
-            default:
-                argStream.SetCustomError(SString("Expected table with 2 or 3 numbers, got %i numbers", vecTableContent.size()).c_str());
-                break;
+            const int iVertexSize = CmlReadVertex(luaVM, argStream.GetIndex(), vecTableContent);
+            argStream.Skip(1);
+            switch (iVertexSize)
+            {
+                case PrimitiveVerticeSizes::VERT_XY:
+                    pVecVertices->push_back(
+                        PrimitiveVertice{static_cast<float>(vecTableContent[0]), static_cast<float>(vecTableContent[1]), 0, (DWORD)0xFFFFFFFF});
+                    break;
+                case PrimitiveVerticeSizes::VERT_XY_COLOR:
+                    pVecVertices->push_back(PrimitiveVertice{static_cast<float>(vecTableContent[0]), static_cast<float>(vecTableContent[1]), 0,
+                                                             static_cast<DWORD>(static_cast<int64_t>(vecTableContent[2]))});
+                    break;
+                default:
+                    argStream.SetCustomError(SString("Expected table with 2 or 3 numbers, got %i numbers", iVertexSize).c_str());
+                    break;
+            }
+        }
+
+        bHasArgumentErrors = argStream.HasErrors();
+        if (bHasArgumentErrors)
+        {
+            luaL_where(luaVM, 1);
+            lua_pushstring(luaVM, argStream.GetFullErrorMessage());
+            lua_concat(luaVM, 2);
         }
     }
 
-    if (argStream.HasErrors())
-        return luaL_error(luaVM, argStream.GetFullErrorMessage());
+    if (bHasArgumentErrors)
+    {
+        delete pVecVertices;
+        return lua_error(luaVM);
+    }
 
     if (g_pCore->GetGraphics()->IsValidPrimitiveSize(pVecVertices->size(), ePrimitiveType))
     {
@@ -759,39 +857,54 @@ int CLuaDrawingDefs::DxDrawMaterialPrimitive(lua_State* luaVM)
     auto             pVecVertices = new std::vector<PrimitiveMaterialVertice>();
     CClientMaterial* pMaterialElement;
     bool             bPostGUI;
+    bool             bHasArgumentErrors{false};
 
-    CScriptArgReader argStream(luaVM);
-    argStream.ReadEnumString(ePrimitiveType);
-    MixedReadMaterialString(argStream, pMaterialElement);
-    argStream.ReadBool(bPostGUI);
-
-    std::vector<double> vecTableContent;
-
-    while (argStream.NextIsTable())
+    // Lua errors use longjmp, so leave this scope normally to release parser allocations before raising the error.
     {
-        vecTableContent.clear();
+        CScriptArgReader argStream(luaVM);
+        argStream.ReadEnumString(ePrimitiveType);
+        MixedReadMaterialString(argStream, pMaterialElement);
+        argStream.ReadBool(bPostGUI);
 
-        argStream.ReadNumberTable(vecTableContent);
-        switch (vecTableContent.size())
+        double vecTableContent[CML_VERTEX_MAX];
+        CmlReserveVertices(luaVM, argStream, pVecVertices->size(), *pVecVertices);
+
+        while (argStream.NextIsTable())
         {
-            case PrimitiveVerticeSizes::VERT_XY_UV:
-                pVecVertices->push_back(PrimitiveMaterialVertice{static_cast<float>(vecTableContent[0]), static_cast<float>(vecTableContent[1]), 0,
-                                                                 (DWORD)0xFFFFFFFF, static_cast<float>(vecTableContent[2]),
-                                                                 static_cast<float>(vecTableContent[3])});
-                break;
-            case PrimitiveVerticeSizes::VERT_XY_COLOR_UV:
-                pVecVertices->push_back(PrimitiveMaterialVertice{static_cast<float>(vecTableContent[0]), static_cast<float>(vecTableContent[1]), 0,
-                                                                 static_cast<DWORD>(static_cast<int64_t>(vecTableContent[2])),
-                                                                 static_cast<float>(vecTableContent[3]), static_cast<float>(vecTableContent[4])});
-                break;
-            default:
-                argStream.SetCustomError(SString("Expected table with 4 or 5 numbers, got %i numbers", vecTableContent.size()).c_str());
-                break;
+            const int iVertexSize = CmlReadVertex(luaVM, argStream.GetIndex(), vecTableContent);
+            argStream.Skip(1);
+            switch (iVertexSize)
+            {
+                case PrimitiveVerticeSizes::VERT_XY_UV:
+                    pVecVertices->push_back(PrimitiveMaterialVertice{static_cast<float>(vecTableContent[0]), static_cast<float>(vecTableContent[1]), 0,
+                                                                     (DWORD)0xFFFFFFFF, static_cast<float>(vecTableContent[2]),
+                                                                     static_cast<float>(vecTableContent[3])});
+                    break;
+                case PrimitiveVerticeSizes::VERT_XY_COLOR_UV:
+                    pVecVertices->push_back(PrimitiveMaterialVertice{static_cast<float>(vecTableContent[0]), static_cast<float>(vecTableContent[1]), 0,
+                                                                     static_cast<DWORD>(static_cast<int64_t>(vecTableContent[2])),
+                                                                     static_cast<float>(vecTableContent[3]), static_cast<float>(vecTableContent[4])});
+                    break;
+                default:
+                    argStream.SetCustomError(SString("Expected table with 4 or 5 numbers, got %i numbers", iVertexSize).c_str());
+                    break;
+            }
+        }
+
+        bHasArgumentErrors = argStream.HasErrors();
+        if (bHasArgumentErrors)
+        {
+            luaL_where(luaVM, 1);
+            lua_pushstring(luaVM, argStream.GetFullErrorMessage());
+            lua_concat(luaVM, 2);
         }
     }
 
-    if (argStream.HasErrors())
-        return luaL_error(luaVM, argStream.GetFullErrorMessage());
+    if (bHasArgumentErrors)
+    {
+        delete pVecVertices;
+        return lua_error(luaVM);
+    }
 
     if (g_pCore->GetGraphics()->IsValidPrimitiveSize(pVecVertices->size(), ePrimitiveType))
     {
@@ -825,16 +938,23 @@ int CLuaDrawingDefs::DxGetTextWidth(lua_State* luaVM)
     {
         ID3DXFont* pD3DXFont = CStaticFunctionDefinitions::ResolveD3DXFont(fontType, pDxFontElement);
 
-        // Retrieve the longest line's extent
-        std::stringstream ssText(strText);
-        std::string       sLineText;
-        float             fWidth = 0.0f, fLineExtent = 0.0f;
-
-        while (std::getline(ssText, sLineText))
+        float fWidth = 0.0f, fLineExtent = 0.0f;
+        if (strText.find('\n') == std::string::npos)
         {
-            fLineExtent = g_pCore->GetGraphics()->GetDXTextExtent(sLineText.c_str(), fScale, pD3DXFont, bColorCoded);
-            if (fLineExtent > fWidth)
-                fWidth = fLineExtent;
+            fWidth = g_pCore->GetGraphics()->GetDXTextExtent(strText.c_str(), fScale, pD3DXFont, bColorCoded);
+        }
+        else
+        {
+            // Retrieve the longest line's extent
+            std::stringstream ssText(strText);
+            std::string       sLineText;
+
+            while (std::getline(ssText, sLineText))
+            {
+                fLineExtent = g_pCore->GetGraphics()->GetDXTextExtent(sLineText.c_str(), fScale, pD3DXFont, bColorCoded);
+                if (fLineExtent > fWidth)
+                    fWidth = fLineExtent;
+            }
         }
 
         // Success
@@ -867,16 +987,23 @@ int CLuaDrawingDefs::OOP_DxGetTextWidth(lua_State* luaVM)
     {
         ID3DXFont* pD3DXFont = CStaticFunctionDefinitions::ResolveD3DXFont(FONT_DEFAULT, pDxFontElement);
 
-        // Retrieve the longest line's extent
-        std::stringstream ssText(strText);
-        std::string       sLineText;
-        float             fWidth = 0.0f, fLineExtent = 0.0f;
-
-        while (std::getline(ssText, sLineText))
+        float fWidth = 0.0f, fLineExtent = 0.0f;
+        if (strText.find('\n') == std::string::npos)
         {
-            fLineExtent = g_pCore->GetGraphics()->GetDXTextExtent(sLineText.c_str(), fScale, pD3DXFont, bColorCoded);
-            if (fLineExtent > fWidth)
-                fWidth = fLineExtent;
+            fWidth = g_pCore->GetGraphics()->GetDXTextExtent(strText.c_str(), fScale, pD3DXFont, bColorCoded);
+        }
+        else
+        {
+            // Retrieve the longest line's extent
+            std::stringstream ssText(strText);
+            std::string       sLineText;
+
+            while (std::getline(ssText, sLineText))
+            {
+                fLineExtent = g_pCore->GetGraphics()->GetDXTextExtent(sLineText.c_str(), fScale, pD3DXFont, bColorCoded);
+                if (fLineExtent > fWidth)
+                    fWidth = fLineExtent;
+            }
         }
 
         // Success

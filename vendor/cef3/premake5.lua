@@ -1,6 +1,7 @@
 project "CEF"
 	targetname "CEF"
 	language "C++"
+	cppdialect "C++20"
 	kind "StaticLib"
 	targetdir(buildpath("lib"))
 

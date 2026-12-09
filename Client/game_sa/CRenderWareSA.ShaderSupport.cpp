@@ -11,6 +11,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <CmlProbe.h>
 #include <core/CCoreInterface.h>
 #include "CGameSA.h"
 #include "CRenderWareSA.ShaderMatching.h"
@@ -77,8 +78,6 @@ static CMappedArray<STxdStreamEvent> ms_txdStreamEventList;
 __declspec(noinline) void _cdecl OnStreamingAddedTxd(DWORD dwTxdId)
 {
     ushort usTxdId = (ushort)dwTxdId;
-    // Ensure there are no previous events for this txd
-    ms_txdStreamEventList.remove(STxdStreamEvent(false, usTxdId));
     ms_txdStreamEventList.remove(STxdStreamEvent(true, usTxdId));
     // Append 'added'
     ms_txdStreamEventList.push_back(STxdStreamEvent(true, usTxdId));
@@ -109,7 +108,7 @@ void _declspec(naked) HOOK_CTxdStore_SetupTxdParent()
 ////////////////////////////////////////////////////////////////
 __declspec(noinline) void _cdecl OnStreamingRemoveTxd(DWORD dwTxdId)
 {
-    ushort usTxdId = (ushort)dwTxdId - pGame->GetBaseIDforTXD();
+    ushort usTxdId = (ushort)dwTxdId;
     // Ensure there are no previous events for this txd
     ms_txdStreamEventList.remove(STxdStreamEvent(true, usTxdId));
     ms_txdStreamEventList.remove(STxdStreamEvent(false, usTxdId));
@@ -124,9 +123,8 @@ void _declspec(naked) HOOK_CTxdStore_RemoveTxd()
     {
         // Hooked from 731E90  6 bytes
 
-        // esi - txd id + 20000
         pushad
-        push esi
+        push [esp+32+4*1]
         call OnStreamingRemoveTxd
         add esp, 4
         popad
@@ -168,6 +166,7 @@ void CRenderWareSA::PulseWorldTextureWatch()
 {
     UpdateModuleTickCount64();
     UpdateDisableGTAVertexShadersTimer();
+    PulseDestroyQueue();
 
     TIMING_CHECKPOINT("+TextureWatch");
 
@@ -190,8 +189,18 @@ void CRenderWareSA::PulseWorldTextureWatch()
             for (std::vector<RwTexture*>::iterator iter = textureList.begin(); iter != textureList.end(); iter++)
             {
                 RwTexture*  texture = *iter;
+                
+                // Check texture pointer - TXD could have been unloaded between GetTxdTextures and now,
+                // leaving us with a dangling pointer that could contain garbage data
+                if (!texture || !CmlProbeReadable(texture, sizeof(RwTexture)))
+                    continue;
+                
                 const char* szTextureName = texture->name;
-                CD3DDUMMY*  pD3DData = texture->raster ? (CD3DDUMMY*)texture->raster->renderResource : NULL;
+                
+                // Check raster pointer
+                CD3DDUMMY*  pD3DData = (texture->raster && CmlProbeReadable(texture->raster, sizeof(RwRaster)))
+                    ? (CD3DDUMMY*)texture->raster->renderResource : NULL;
+                
                 if (!MapContains(m_SpecialTextures, texture))
                     StreamingAddedTexture(action.usTxdId, szTextureName, pD3DData);
             }
@@ -291,20 +300,20 @@ void CRenderWareSA::ScriptAddedTxd(RwTexDictionary* pTxd)
 void CRenderWareSA::ScriptRemovedTexture(RwTexture* pTex)
 {
     TIMING_CHECKPOINT("+ScriptRemovedTexture");
-    // Find TexInfo for this script added texture
-    for (std::multimap<ushort, STexInfo*>::iterator iter = m_TexInfoMap.begin(); iter != m_TexInfoMap.end();)
-    {
-        STexInfo* pTexInfo = iter->second;
-        if (pTexInfo->texTag == pTex)
-        {
-            OnTextureStreamOut(pTexInfo);
-            DestroyTexInfo(pTexInfo);
-            m_TexInfoMap.erase(iter++);
-        }
-        else
-            ++iter;
-    }
+    RemoveTexInfoForTexture(pTex);
     TIMING_CHECKPOINT("-ScriptRemovedTexture");
+}
+
+void CRenderWareSA::RemoveTexInfoForTexture(RwTexture* pTex)
+{
+    const auto range = m_TexInfoByTexture.equal_range(pTex);
+    for (auto iter = range.first; iter != range.second; iter = m_TexInfoByTexture.erase(iter))
+    {
+        STexInfo* pTexInfo = iter->second->second;
+        OnTextureStreamOut(pTexInfo);
+        DestroyTexInfo(pTexInfo);
+        m_TexInfoMap.erase(iter->second);
+    }
 }
 
 ////////////////////////////////////////////////////////////////
@@ -346,20 +355,7 @@ void CRenderWareSA::SpecialRemovedTexture(RwTexture* pTex)
 
     MapRemove(m_SpecialTextures, pTex);
 
-    // Find TexInfo for this special texture
-    for (std::multimap<ushort, STexInfo*>::iterator iter = m_TexInfoMap.begin(); iter != m_TexInfoMap.end();)
-    {
-        STexInfo* pTexInfo = iter->second;
-        if (pTexInfo->texTag == pTex)
-        {
-            OutputDebug(SString("     %s", *pTexInfo->strTextureName));
-            OnTextureStreamOut(pTexInfo);
-            DestroyTexInfo(pTexInfo);
-            m_TexInfoMap.erase(iter++);
-        }
-        else
-            ++iter;
-    }
+    RemoveTexInfoForTexture(pTex);
 }
 
 ////////////////////////////////////////////////////////////////
@@ -383,7 +379,9 @@ STexInfo* CRenderWareSA::CreateTexInfo(const STexTag& texTag, const SString& str
     STexInfo* pTexInfo = new STexInfo(texTag, strTextureName, pD3DData);
 
     // Add to map
-    MapInsert(m_TexInfoMap, pTexInfo->texTag.m_usTxdId, pTexInfo);
+    const auto iter = m_TexInfoMap.emplace(pTexInfo->texTag.m_usTxdId, pTexInfo);
+    if (!pTexInfo->texTag.m_bUsingTxdId)
+        m_TexInfoByTexture.emplace(pTexInfo->texTag.m_pTex, iter);
 
     // Add to D3DData lookup map
     MapSet(m_D3DDataTexInfoMap, pTexInfo->pD3DData, pTexInfo);
@@ -400,8 +398,14 @@ STexInfo* CRenderWareSA::CreateTexInfo(const STexTag& texTag, const SString& str
 void CRenderWareSA::DestroyTexInfo(STexInfo* pTexInfo)
 {
     // Remove from D3DData lookup map
-    if (MapFindRef(m_D3DDataTexInfoMap, pTexInfo->pD3DData) == pTexInfo)
+    // Always remove if the current entry matches this pTexInfo to prevent dangling pointers.
+    // Multiple STexInfo objects could reference the same D3D data (e.g., same texture in different TXDs),
+    // so we only remove if this specific STexInfo is the registered one.
+    STexInfo* pCurrentEntry = MapFindRef(m_D3DDataTexInfoMap, pTexInfo->pD3DData);
+    if (pCurrentEntry == pTexInfo)
+    {
         MapRemove(m_D3DDataTexInfoMap, pTexInfo->pD3DData);
+    }
 
     delete pTexInfo;
 }

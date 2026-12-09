@@ -74,13 +74,20 @@ public:
     void           InitVM();
     void           LoadEmbeddedScripts();
     const SString& GetFunctionTag(int iLuaFunction);
+    static bool    CmlProbe(char* szOut, unsigned int uiSize, bool bLive);
     int            PCall(lua_State* L, int nargs, int nresults, int errfunc);
     static int     LuaLoadBuffer(lua_State* L, const char* buff, size_t sz, const char* name);
     static int     OnUndump(const char* p, size_t n);
 
     bool IsOOPEnabled() { return m_bEnableOOP; }
 
+    int GetEventHandlerGlobalsFuncRef() const noexcept { return m_eventHandlerGlobalsFuncRef; }
+
+    int CmlProfTag();
+
 private:
+    int m_iCmlProfTag = -1;
+
     void InitSecurity();
 
     static void InstructionCountHook(lua_State* luaVM, lua_Debug* pDebug);
@@ -101,6 +108,8 @@ private:
     static SString                                  ms_strExpectedUndumpHash;
 
     bool m_bEnableOOP;
+
+    int m_eventHandlerGlobalsFuncRef = LUA_NOREF;
 
 public:
     CFastHashMap<const void*, CRefInfo> m_CallbackTable;

@@ -166,6 +166,7 @@ private:
     bool      ReadInputSubsystem(DIJOYSTATE2& js);
     bool      HandleXInputGetState(XINPUT_STATE& XInputState);
     bool      IsXInputDeviceAttached();
+    void      CmlRumble();
     bool      IsJoypadValid();
     void      EnumAxes();
     void      InitDirectInput();
@@ -182,6 +183,9 @@ private:
     bool             m_bXInputDeviceAttached;
     uint             m_uiXInputReattachDelay;
     CElapsedTime     m_XInputReattachTimer;
+    DWORD            m_dwCmlRumbleUntil = 0;
+    WORD             m_wCmlRumble = 0;
+    WORD             m_wCmlRumbleSent = 0;
     bool             m_bAutoDeadZoneEnabled;
     int              m_iAutoDeadZoneCounter;
 
@@ -540,6 +544,8 @@ void CJoystickManager::DoPulse()
         InitDirectInput();
         m_bDoneInit = true;
     }
+
+    CmlRumble();
 
     // Stop if no joystick
     if (!IsJoypadConnected())
@@ -953,6 +959,35 @@ bool CJoystickManager::HandleXInputGetState(XINPUT_STATE& XInputState)
 // Also attempts reattach if required
 //
 ///////////////////////////////////////////////////////////////
+void CJoystickManager::CmlRumble()
+{
+    const bool bOn = m_bUseXInput && m_bXInputDeviceAttached && CVARS_GET_VALUE<bool>("cml_vibra") && CCore::GetSingleton().IsConnected() &&
+                     CCore::GetSingleton().IsFocused();
+    BYTE* pPref = reinterpret_cast<BYTE*>(0xBA6768);
+    if (*pPref != (bOn ? 1 : 0))
+        *pPref = bOn ? 1 : 0;
+    const DWORD dwNow = static_cast<DWORD>(GetTickCount32());
+    if (bOn)
+    {
+        short* pDur = reinterpret_cast<short*>(0xB73458 + 0x10C);
+        BYTE*  pFreq = reinterpret_cast<BYTE*>(0xB73458 + 0x110);
+        if (*pDur > 0 && *pFreq)
+        {
+            m_dwCmlRumbleUntil = dwNow + std::min<DWORD>(*pDur, 1000);
+            m_wCmlRumble = static_cast<WORD>(std::min(65535, 16000 + *pFreq * 193));
+        }
+        *pDur = 0;
+        *pFreq = 0;
+    }
+    const WORD wWant = bOn && static_cast<int>(m_dwCmlRumbleUntil - dwNow) > 0 ? m_wCmlRumble : 0;
+    if (wWant != m_wCmlRumbleSent && (m_bXInputDeviceAttached || m_wCmlRumbleSent))
+    {
+        XINPUT_VIBRATION vibration = {wWant, static_cast<WORD>(wWant / 2)};
+        XInputSetState(0, &vibration);
+        m_wCmlRumbleSent = wWant;
+    }
+}
+
 bool CJoystickManager::IsXInputDeviceAttached()
 {
     if (!m_bXInputDeviceAttached)

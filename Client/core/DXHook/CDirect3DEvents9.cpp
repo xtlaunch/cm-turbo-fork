@@ -10,10 +10,12 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "CCmlFrameProf.h"
 #include <d3dx9shader.h>
 #include <game/CRenderWare.h>
 #define DECLARE_PROFILER_SECTION_CDirect3DEvents9
 #include "profiler/SharedUtil.Profiler.h"
+#include <CmlProbe.h>
 #include "CProxyDirect3DVertexBuffer.h"
 #include "CProxyDirect3DIndexBuffer.h"
 #include "CProxyDirect3DTexture.h"
@@ -39,6 +41,22 @@ static EDiagnosticDebugType ms_DiagnosticDebug = EDiagnosticDebug::NONE;
 //   UINT_MAX  = normal (no active fault)
 //   0..N      = frames elapsed since fault
 static uint ms_uiFramesSinceDeviceFault = UINT_MAX;
+static uint              ms_uiDeviceOkBudget = 0;
+static IDirect3DDevice9* ms_pDeviceOk = nullptr;
+
+namespace
+{
+    struct SBoundStream
+    {
+        bool bKnown = false;
+        bool bEmpty = true;
+        UINT uiSize = 0, uiOffset = 0, uiStride = 0;
+        IDirect3DVertexBuffer9* pData = nullptr;
+    };
+    SBoundStream ms_BoundStreams[2];
+
+    CProxyDirect3DVertexDeclaration* ms_pBoundDecl = nullptr;
+}
 
 // To reuse shader setups between calls to DrawIndexedPrimitive
 CShaderItem* g_pActiveShader = NULL;
@@ -84,7 +102,7 @@ namespace
     class BorderlessToneMapPass
     {
     public:
-        bool Apply(IDirect3DDevice9* device, float gammaPower, float brightnessScale, float contrastScale, float saturationScale);
+        bool Apply(IDirect3DDevice9* device, float gammaPower, float brightnessScale, float contrastScale, float saturationScale, int iCvd);
         void Release();
 
     private:
@@ -100,6 +118,7 @@ namespace
         IDirect3DPixelShader9* m_pixelShader = nullptr;
         LPD3DXCONSTANTTABLE    m_constantTable = nullptr;
         D3DXHANDLE             m_toneParamsHandle = nullptr;
+        D3DXHANDLE             m_cvdHandle[3] = {};
         IDirect3DStateBlock9*  m_restoreStateBlock = nullptr;
         IDirect3DStateBlock9*  m_applyStateBlock = nullptr;
         UINT                   m_width = 0;
@@ -141,17 +160,22 @@ namespace
         bool  applyFullscreen = false;
         BorderlessGamma::FetchSettings(gammaPower, brightnessScale, contrastScale, saturationScale, applyWindowed, applyFullscreen);
 
+        const int  iCvd = std::max(0, std::min(CVARS_GET_VALUE<int>("cml_cvd"), 3));
         const bool adjustmentsEnabled = isWindowed ? applyWindowed : applyFullscreen;
         if (!adjustmentsEnabled)
         {
-            g_BorderlessToneMapPass.Release();
-            return;
+            if (!iCvd)
+            {
+                g_BorderlessToneMapPass.Release();
+                return;
+            }
+            gammaPower = brightnessScale = contrastScale = saturationScale = 1.0f;
         }
 
-        if (!BorderlessGamma::ShouldApplyAdjustments(gammaPower, brightnessScale, contrastScale, saturationScale))
+        if (!iCvd && !BorderlessGamma::ShouldApplyAdjustments(gammaPower, brightnessScale, contrastScale, saturationScale))
             return;
 
-        if (!g_BorderlessToneMapPass.Apply(device, gammaPower, brightnessScale, contrastScale, saturationScale))
+        if (!g_BorderlessToneMapPass.Apply(device, gammaPower, brightnessScale, contrastScale, saturationScale, iCvd))
         {
             // Fallback: release resources to allow retry on future frames.
             g_BorderlessToneMapPass.Release();
@@ -170,6 +194,9 @@ bool BorderlessToneMapPass::EnsureShader(IDirect3DDevice9* device)
     static const char kShaderSource[] =
         "sampler2D SourceSampler : register(s0);\n"
         "float4 ToneParams;\n"
+        "float4 CvdR;\n"
+        "float4 CvdG;\n"
+        "float4 CvdB;\n"
         "float4 main(float2 uv : TEXCOORD0) : COLOR0\n"
         "{\n"
         "    float4 color = tex2D(SourceSampler, uv);\n"
@@ -180,7 +207,8 @@ bool BorderlessToneMapPass::EnsureShader(IDirect3DDevice9* device)
         "    float3 contrasted = (brightnessAdjusted - pivot) * ToneParams.z + pivot;\n"
         "    float luminance = dot(contrasted, float3(0.299f, 0.587f, 0.114f));\n"
         "    float3 saturated = lerp(float3(luminance, luminance, luminance), contrasted, ToneParams.w);\n"
-        "    color.rgb = saturate(saturated);\n"
+        "    float3 s = saturate(saturated);\n"
+        "    color.rgb = saturate(float3(dot(CvdR.xyz, s), dot(CvdG.xyz, s), dot(CvdB.xyz, s)));\n"
         "    return color;\n"
         "}\n";
 
@@ -216,6 +244,9 @@ bool BorderlessToneMapPass::EnsureShader(IDirect3DDevice9* device)
 
     m_constantTable = constantTable;
     m_toneParamsHandle = m_constantTable ? m_constantTable->GetConstantByName(nullptr, "ToneParams") : nullptr;
+    m_cvdHandle[0] = m_constantTable ? m_constantTable->GetConstantByName(nullptr, "CvdR") : nullptr;
+    m_cvdHandle[1] = m_constantTable ? m_constantTable->GetConstantByName(nullptr, "CvdG") : nullptr;
+    m_cvdHandle[2] = m_constantTable ? m_constantTable->GetConstantByName(nullptr, "CvdB") : nullptr;
     m_shaderFailed = false;
     return true;
 }
@@ -314,7 +345,35 @@ bool BorderlessToneMapPass::EnsureResources(IDirect3DDevice9* device, UINT width
     return m_sourceTexture && m_sourceSurface;
 }
 
-bool BorderlessToneMapPass::Apply(IDirect3DDevice9* device, float gammaPower, float brightnessScale, float contrastScale, float saturationScale)
+namespace
+{
+    void CmlCvdMatrix(int iCvd, float out[3][4])
+    {
+        static const float sim[3][3][3] = {
+            {{0.152286f, 1.052583f, -0.204868f}, {0.114503f, 0.786281f, 0.099216f}, {-0.003882f, -0.048116f, 1.051998f}},
+            {{0.367322f, 0.860646f, -0.227968f}, {0.280085f, 0.672501f, 0.047413f}, {-0.011820f, 0.042940f, 0.968881f}},
+            {{1.255528f, -0.076749f, -0.178779f}, {-0.078411f, 0.930809f, 0.147602f}, {0.004733f, 0.691367f, 0.303900f}}};
+        static const float shiftRG[3][3] = {{0.0f, 0.0f, 0.0f}, {0.7f, 1.0f, 0.0f}, {0.7f, 0.0f, 1.0f}};
+        static const float shiftB[3][3] = {{1.0f, 0.0f, 0.7f}, {0.0f, 1.0f, 0.7f}, {0.0f, 0.0f, 0.0f}};
+        for (int r = 0; r < 3; ++r)
+        {
+            for (int c = 0; c < 3; ++c)
+            {
+                float v = r == c ? 1.0f : 0.0f;
+                if (iCvd >= 1 && iCvd <= 3)
+                {
+                    const float(&shift)[3][3] = iCvd == 3 ? shiftB : shiftRG;
+                    for (int k = 0; k < 3; ++k)
+                        v += shift[r][k] * ((k == c ? 1.0f : 0.0f) - sim[iCvd - 1][k][c]);
+                }
+                out[r][c] = v;
+            }
+            out[r][3] = 0.0f;
+        }
+    }
+}
+
+bool BorderlessToneMapPass::Apply(IDirect3DDevice9* device, float gammaPower, float brightnessScale, float contrastScale, float saturationScale, int iCvd)
 {
     if (!device)
         return false;
@@ -359,6 +418,13 @@ bool BorderlessToneMapPass::Apply(IDirect3DDevice9* device, float gammaPower, fl
     {
         const float toneParams[4] = {gammaPower, brightnessScale, contrastScale, saturationScale};
         m_constantTable->SetFloatArray(device, m_toneParamsHandle, toneParams, NUMELMS(toneParams));
+    }
+    if (m_constantTable && m_cvdHandle[0] && m_cvdHandle[1] && m_cvdHandle[2])
+    {
+        float cvd[3][4];
+        CmlCvdMatrix(iCvd, cvd);
+        for (int r = 0; r < 3; ++r)
+            m_constantTable->SetFloatArray(device, m_cvdHandle[r], cvd[r], 4);
     }
 
     // Pre-compute vertices to avoid per-frame allocation
@@ -433,11 +499,24 @@ bool CDirect3DEvents9::IsDeviceOperational(IDirect3DDevice9* pDevice, bool* pbTe
         return false;
     }
 
+    if (ms_uiDeviceOkBudget > 0 && ms_pDeviceOk == pDevice)
+    {
+        --ms_uiDeviceOkBudget;
+        if (pHrCooperativeLevel)
+            *pHrCooperativeLevel = D3D_OK;
+        return true;
+    }
+
     const HRESULT hr = pDevice->TestCooperativeLevel();
     if (pHrCooperativeLevel)
         *pHrCooperativeLevel = hr;
     if (hr == D3D_OK)
+    {
+        ms_pDeviceOk = pDevice;
+        ms_uiDeviceOkBudget = 256;
         return true;
+    }
+    ms_uiDeviceOkBudget = 0;
 
     if (hr == D3DERR_DEVICELOST || hr == D3DERR_DEVICENOTRESET)
     {
@@ -509,6 +588,8 @@ bool CDirect3DEvents9::OnEndScene(IDirect3DDevice9* pDevice)
 void CDirect3DEvents9::OnInvalidate(IDirect3DDevice9* pDevice)
 {
     WriteDebugEvent("CDirect3DEvents9::OnInvalidate");
+    ms_uiDeviceOkBudget = 0;
+    ms_BoundStreams[0].bKnown = ms_BoundStreams[1].bKnown = false;
 
     const HRESULT hrCooperativeLevel = pDevice->TestCooperativeLevel();
     const bool    bDeviceOperational = (hrCooperativeLevel == D3D_OK);
@@ -526,6 +607,7 @@ void CDirect3DEvents9::OnInvalidate(IDirect3DDevice9* pDevice)
     if (bDeviceOperational)
     {
         // Flush any pending operations before invalidation while the device still accepts work
+        static_cast<CRenderItemManager*>(g_pCore->GetGraphics()->GetRenderItemManager())->FinishWorldUpscale(false);
         g_pCore->GetGraphics()->GetRenderItemManager()->SaveReadableDepthBuffer();
         g_pCore->GetGraphics()->GetRenderItemManager()->FlushNonAARenderTarget();
 
@@ -550,6 +632,7 @@ void CDirect3DEvents9::OnInvalidate(IDirect3DDevice9* pDevice)
 
     g_bInMTAScene.store(false, std::memory_order_release);
     ResetGTASceneState();
+    g_pCore->CmlTrail("reset obrazu start");
 
     // Invalidate the VMR9 Manager
     // CVideoManager::GetSingleton ().OnLostDevice ();
@@ -564,6 +647,7 @@ void CDirect3DEvents9::OnInvalidate(IDirect3DDevice9* pDevice)
 void CDirect3DEvents9::OnRestore(IDirect3DDevice9* pDevice)
 {
     WriteDebugEvent("CDirect3DEvents9::OnRestore");
+    g_pCore->CmlTrail("reset obrazu koniec");
 
     // Restore the VMR9 manager
     // CVideoManager::GetSingleton ().OnResetDevice ( pDevice );
@@ -590,8 +674,11 @@ void CDirect3DEvents9::OnPresent(IDirect3DDevice9* pDevice, IDirect3DDevice9* pS
         return;
     }
 
+    ms_uiDeviceOkBudget = 0;
     if (!pStateDevice)
         pStateDevice = pDevice;
+
+    static_cast<CRenderItemManager*>(CGraphics::GetSingleton().GetRenderItemManager())->FinishWorldUpscale(true);
 
     // Reset samplers on first call
     static bool bDoneReset = false;
@@ -657,7 +744,7 @@ void CDirect3DEvents9::OnPresent(IDirect3DDevice9* pDevice, IDirect3DDevice9* pS
         bTookScreenShot = true;
     }
 
-    // Draw pre-GUI primitives
+    CCmlFrameProf::Begin(CCmlFrameProf::DX_GUI, -1);
     CGraphics::GetSingleton().DrawPreGUIQueue();
 
     // Maybe grab screen for upload
@@ -672,8 +759,8 @@ void CDirect3DEvents9::OnPresent(IDirect3DDevice9* pDevice, IDirect3DDevice9* pS
     // Draw post-GUI primitives
     CGraphics::GetSingleton().DrawPostGUIQueue();
 
-    // Redraw the mouse cursor so it will always be over other elements
     CLocalGUI::GetSingleton().DrawMouseCursor();
+    CCmlFrameProf::End();
 
     RunBorderlessToneMap(pStateDevice);
 
@@ -837,6 +924,7 @@ HRESULT CDirect3DEvents9::OnDrawPrimitive(IDirect3DDevice9* pDevice, IDirect3DDe
 HRESULT CDirect3DEvents9::DrawPrimitiveShader(IDirect3DDevice9* pDevice, IDirect3DDevice9* pStateDevice, D3DPRIMITIVETYPE PrimitiveType, UINT StartVertex,
                                               UINT PrimitiveCount, CShaderItem* pShaderItem, bool bIsLayer)
 {
+    CCmlFrameProf::CD3DKindScope cmlD3D(CCmlFrameProf::D3D_SHADER);
     if (!pShaderItem)
     {
         // No shader for this texture
@@ -1092,6 +1180,7 @@ HRESULT CDirect3DEvents9::DrawIndexedPrimitiveShader(IDirect3DDevice9* pDevice, 
                                                      INT BaseVertexIndex, UINT MinVertexIndex, UINT NumVertices, UINT startIndex, UINT primCount,
                                                      CShaderItem* pShaderItem, bool bIsLayer, bool bCanBecomeActiveShader)
 {
+    CCmlFrameProf::CD3DKindScope cmlD3D(CCmlFrameProf::D3D_SHADER);
     if (pShaderItem && pShaderItem->m_fMaxDistanceSq > 0)
     {
         // If shader has a max distance, check this vertex range bounding box
@@ -1322,7 +1411,7 @@ void CDirect3DEvents9::CloseActiveShader(bool bDeviceOperational, IDirect3DDevic
     if (!pShaderItem)
         return;
 
-    if (!SharedUtil::IsReadablePointer(pShaderItem, sizeof(void*)))
+    if (!CmlProbeReadable(pShaderItem, sizeof(void*)))
         return;
 
     SResolvedShaderState shaderState;
@@ -1330,9 +1419,9 @@ void CDirect3DEvents9::CloseActiveShader(bool bDeviceOperational, IDirect3DDevic
 
     if (bHasShaderState)
     {
-        if (shaderState.pInstance && !SharedUtil::IsReadablePointer(shaderState.pInstance, sizeof(void*)))
+        if (shaderState.pInstance && !CmlProbeReadable(shaderState.pInstance, sizeof(void*)))
             bHasShaderState = false;
-        if (bHasShaderState && shaderState.pEffectWrap && !SharedUtil::IsReadablePointer(shaderState.pEffectWrap, sizeof(void*)))
+        if (bHasShaderState && shaderState.pEffectWrap && !CmlProbeReadable(shaderState.pEffectWrap, sizeof(void*)))
             bHasShaderState = false;
     }
 
@@ -1384,8 +1473,81 @@ void CDirect3DEvents9::CloseActiveShader(bool bDeviceOperational, IDirect3DDevic
 // This function checks the sizes are valid
 //
 /////////////////////////////////////////////////////////////
+void CDirect3DEvents9::OnStreamSourceSet(UINT uiStream, IDirect3DVertexBuffer9* pStreamData, UINT uiOffset, UINT uiStride, bool bSuccess)
+{
+    if (uiStream >= NUMELMS(ms_BoundStreams))
+        return;
+    SBoundStream& bound = ms_BoundStreams[uiStream];
+    bound.bKnown = false;
+    if (!bSuccess)
+        return;
+    bound.bEmpty = pStreamData == nullptr;
+    bound.pData = pStreamData;
+    bound.uiOffset = uiOffset;
+    bound.uiStride = uiStride;
+    if (pStreamData)
+    {
+        if (CProxyDirect3DVertexBuffer* pProxy = CProxyDirect3DVertexBuffer::FromInterface(pStreamData))
+            bound.uiSize = pProxy->GetLength();
+        else
+        {
+            D3DVERTEXBUFFER_DESC desc;
+            if (FAILED(pStreamData->GetDesc(&desc)))
+                return;
+            bound.uiSize = desc.Size;
+        }
+    }
+    bound.bKnown = true;
+}
+
+void CDirect3DEvents9::OnVertexDeclarationDestroy(CProxyDirect3DVertexDeclaration* pProxy)
+{
+    if (!pProxy || ms_pBoundDecl == pProxy)
+        ms_pBoundDecl = nullptr;
+}
+
+bool CDirect3DEvents9::GetBoundPositionStream(CProxyDirect3DVertexDeclaration*& pOutDecl, CProxyDirect3DVertexBuffer*& pOutBuffer, UINT& uiOutOffset,
+                                              UINT& uiOutStride)
+{
+    pOutDecl = ms_pBoundDecl;
+    if (!pOutDecl || pOutDecl != g_pDeviceState->VertexDeclaration)
+        return false;
+
+    const UINT uiStream = pOutDecl->GetPositionStream();
+    if (!pOutDecl->HasPosition() || uiStream >= NUMELMS(ms_BoundStreams))
+        return false;
+
+    const SBoundStream& bound = ms_BoundStreams[uiStream];
+    const auto&         state = g_pDeviceState->VertexStreams[uiStream];
+    if (!bound.bKnown || bound.bEmpty || bound.pData != state.StreamData || bound.uiOffset != state.StreamOffset || bound.uiStride != state.StreamStride)
+        return false;
+
+    pOutBuffer = CProxyDirect3DVertexBuffer::FromInterface(state.StreamData);
+    uiOutOffset = bound.uiOffset;
+    uiOutStride = bound.uiStride;
+    return pOutBuffer != nullptr;
+}
+
+static bool AreBoundStreamsBigEnough(uint viMinBased, uint viMaxBased)
+{
+    for (uint i = 0; i < NUMELMS(ms_BoundStreams); i++)
+    {
+        if (!g_pDeviceState->VertexDeclState.bUsesStreamAtIndex[i])
+            continue;
+        const SBoundStream& bound = ms_BoundStreams[i];
+        if (!bound.bKnown)
+            return false;
+        if (!bound.bEmpty && bound.uiSize < viMinBased * bound.uiStride + bound.uiOffset + (viMaxBased - viMinBased) * bound.uiStride)
+            return false;
+    }
+    return true;
+}
+
 bool AreVertexStreamsBigEnough(IDirect3DDevice9* pDevice, uint viMinBased, uint viMaxBased)
 {
+    if (AreBoundStreamsBigEnough(viMinBased, viMaxBased))
+        return true;
+
     // Check each stream used
     for (uint i = 0; i < NUMELMS(g_pDeviceState->VertexDeclState.bUsesStreamAtIndex); i++)
     {
@@ -1427,6 +1589,7 @@ thread_local uint uiLastExceptionCode = 0;
 int               FilterException(uint exceptionCode)
 {
     uiLastExceptionCode = exceptionCode;
+    ms_uiDeviceOkBudget = 0;
     if (exceptionCode == EXCEPTION_ACCESS_VIOLATION)
         return EXCEPTION_EXECUTE_HANDLER;
     if (exceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION || exceptionCode == EXCEPTION_PRIV_INSTRUCTION)
@@ -1553,6 +1716,7 @@ HRESULT CDirect3DEvents9::DrawPrimitiveGuarded(IDirect3DDevice9* pDevice, D3DPRI
             return hr;
     }
 
+    const unsigned long long ullCmlT = CCmlFrameProf::D3DKindBegin();
     __try
     {
         hr = pDevice->DrawPrimitive(PrimitiveType, StartVertex, PrimitiveCount);
@@ -1562,6 +1726,7 @@ HRESULT CDirect3DEvents9::DrawPrimitiveGuarded(IDirect3DDevice9* pDevice, D3DPRI
         CCore::GetSingleton().OnCrashAverted((uiLastExceptionCode & 0xFFFF) + 1 * 1000000);
         hr = D3DERR_INVALIDCALL;
     }
+    CCmlFrameProf::D3DKindEnd(CCmlFrameProf::D3D_DRAW, ullCmlT);
     return hr;
 }
 
@@ -1603,6 +1768,7 @@ HRESULT CDirect3DEvents9::DrawIndexedPrimitiveGuarded(IDirect3DDevice9* pDevice,
     if (!AreVertexStreamsBigEnough(pDevice, viMinBased, viMaxBased))
         return hr;
 
+    const unsigned long long ullCmlT = CCmlFrameProf::D3DKindBegin();
     __try
     {
         hr = pDevice->DrawIndexedPrimitive(PrimitiveType, BaseVertexIndex, MinVertexIndex, NumVertices, startIndex, primCount);
@@ -1612,6 +1778,7 @@ HRESULT CDirect3DEvents9::DrawIndexedPrimitiveGuarded(IDirect3DDevice9* pDevice,
         CCore::GetSingleton().OnCrashAverted((uiLastExceptionCode & 0xFFFF) + 2 * 1000000);
         hr = D3DERR_INVALIDCALL;
     }
+    CCmlFrameProf::D3DKindEnd(CCmlFrameProf::D3D_DRAW, ullCmlT);
     return hr;
 }
 
@@ -1646,6 +1813,7 @@ HRESULT CDirect3DEvents9::DrawPrimitiveUPGuarded(IDirect3DDevice9* pDevice, D3DP
 
     HRESULT hr = D3D_OK;
 
+    const unsigned long long ullCmlT = CCmlFrameProf::D3DKindBegin();
     __try
     {
         hr = pDevice->DrawPrimitiveUP(PrimitiveType, PrimitiveCount, pVertexStreamZeroData, VertexStreamZeroStride);
@@ -1656,6 +1824,7 @@ HRESULT CDirect3DEvents9::DrawPrimitiveUPGuarded(IDirect3DDevice9* pDevice, D3DP
         hr = D3DERR_INVALIDCALL;
     }
 
+    CCmlFrameProf::D3DKindEnd(CCmlFrameProf::D3D_DRAW, ullCmlT);
     return hr;
 }
 
@@ -1692,6 +1861,7 @@ HRESULT CDirect3DEvents9::DrawIndexedPrimitiveUPGuarded(IDirect3DDevice9* pDevic
 
     HRESULT hr = D3D_OK;
 
+    const unsigned long long ullCmlT = CCmlFrameProf::D3DKindBegin();
     __try
     {
         hr = pDevice->DrawIndexedPrimitiveUP(PrimitiveType, MinVertexIndex, NumVertices, PrimitiveCount, pIndexData, IndexDataFormat, pVertexStreamZeroData,
@@ -1703,6 +1873,7 @@ HRESULT CDirect3DEvents9::DrawIndexedPrimitiveUPGuarded(IDirect3DDevice9* pDevic
         hr = D3DERR_INVALIDCALL;
     }
 
+    CCmlFrameProf::D3DKindEnd(CCmlFrameProf::D3D_DRAW, ullCmlT);
     return hr;
 }
 
@@ -1920,9 +2091,41 @@ HRESULT CDirect3DEvents9::ColorFillGuarded(IDirect3DDevice9* pDevice, IDirect3DS
 // Catch access violations and device-loss states
 //
 /////////////////////////////////////////////////////////////
+static void CmlLogRejectedUpdateSurface(CONST RECT* pRect, CONST POINT* pPoint)
+{
+    static bool bLogged = false;
+    if (bLogged)
+        return;
+    bLogged = true;
+    WriteDebugEvent(SString("UpdateSurface rejected: rect %d,%d,%d,%d point %d,%d", pRect ? pRect->left : -1, pRect ? pRect->top : -1, pRect ? pRect->right : -1,
+                            pRect ? pRect->bottom : -1, pPoint ? pPoint->x : -1, pPoint ? pPoint->y : -1));
+}
+
+static bool CmlUpdateSurfaceArgsOk(IDirect3DSurface9* pSrc, CONST RECT* pRect, IDirect3DSurface9* pDst, CONST POINT* pPoint)
+{
+    if (!pSrc || !pDst)
+        return false;
+    D3DSURFACE_DESC src, dst;
+    if (FAILED(pSrc->GetDesc(&src)) || FAILED(pDst->GetDesc(&dst)))
+        return false;
+    const LONG lSrcW = static_cast<LONG>(src.Width), lSrcH = static_cast<LONG>(src.Height);
+    const RECT rc = pRect ? *pRect : RECT{0, 0, lSrcW, lSrcH};
+    if (rc.left < 0 || rc.top < 0 || rc.right <= rc.left || rc.bottom <= rc.top || rc.right > lSrcW || rc.bottom > lSrcH)
+        return false;
+    const LONGLONG llX = pPoint ? pPoint->x : 0, llY = pPoint ? pPoint->y : 0;
+    return llX >= 0 && llY >= 0 && llX + (rc.right - rc.left) <= static_cast<LONGLONG>(dst.Width) && llY + (rc.bottom - rc.top) <= static_cast<LONGLONG>(dst.Height);
+}
+
 HRESULT CDirect3DEvents9::UpdateSurfaceGuarded(IDirect3DDevice9* pDevice, IDirect3DSurface9* pSourceSurface, CONST RECT* pSourceRect,
                                                IDirect3DSurface9* pDestinationSurface, CONST POINT* pDestPoint)
 {
+    if (!CmlUpdateSurfaceArgsOk(pSourceSurface, pSourceRect, pDestinationSurface, pDestPoint))
+    {
+        CmlLogRejectedUpdateSurface(pSourceRect, pDestPoint);
+        CCore::GetSingleton().CmlSaved("obraz");
+        return D3DERR_INVALIDCALL;
+    }
+
     if (ms_DiagnosticDebug == EDiagnosticDebug::D3D_6732)
         return pDevice->UpdateSurface(pSourceSurface, pSourceRect, pDestinationSurface, pDestPoint);
 
@@ -2491,10 +2694,40 @@ HRESULT CDirect3DEvents9::CreateIndexBuffer(IDirect3DDevice9* pDevice, UINT Leng
 //
 //
 /////////////////////////////////////////////////////////////
+namespace
+{
+    bool HasSystemMemoryForTexture()
+    {
+        constexpr DWORDLONG MB = 1024 * 1024;
+        MEMORYSTATUSEX      status = {sizeof(status)};
+        if (!GlobalMemoryStatusEx(&status) || status.ullAvailPageFile >= 256 * MB)
+            return true;
+        HANDLE hProbe = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE | SEC_COMMIT, 0, static_cast<DWORD>(96 * MB), nullptr);
+        if (!hProbe)
+            return false;
+        CloseHandle(hProbe);
+        return true;
+    }
+}
+
 HRESULT CDirect3DEvents9::CreateTexture(IDirect3DDevice9* pDevice, UINT Width, UINT Height, UINT Levels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool,
                                         IDirect3DTexture9** ppTexture, HANDLE* pSharedHandle)
 {
     HRESULT hr;
+
+    if (!HasSystemMemoryForTexture())
+    {
+        static bool bLogged = false;
+        if (!bLogged)
+        {
+            bLogged = true;
+            WriteDebugEvent(SString("CreateTexture refused: no system memory W:%u H:%u", Width, Height));
+        }
+        CCore::GetSingleton().CmlSaved("tekstura");
+        if (ppTexture)
+            *ppTexture = nullptr;
+        return D3DERR_OUTOFVIDEOMEMORY;
+    }
 
     for (uint i = 0; i < 2; i++)
     {
@@ -2529,16 +2762,8 @@ IDirect3DVertexBuffer9* CDirect3DEvents9::GetRealVertexBuffer(IDirect3DVertexBuf
 {
     if (pStreamData)
     {
-        // See if it's a proxy
-        CProxyDirect3DVertexBuffer* pProxy = NULL;
-        pStreamData->QueryInterface(CProxyDirect3DVertexBuffer_GUID, (void**)&pProxy);
-
-        // If so, use the original vertex buffer
-        if (pProxy)
-        {
+        if (CProxyDirect3DVertexBuffer* pProxy = CProxyDirect3DVertexBuffer::FromInterface(pStreamData))
             pStreamData = pProxy->GetOriginal();
-            SAFE_RELEASE(pProxy);
-        }
     }
 
     return pStreamData;
@@ -2555,16 +2780,8 @@ IDirect3DIndexBuffer9* CDirect3DEvents9::GetRealIndexBuffer(IDirect3DIndexBuffer
 {
     if (pIndexData)
     {
-        // See if it's a proxy
-        CProxyDirect3DIndexBuffer* pProxy = NULL;
-        pIndexData->QueryInterface(CProxyDirect3DIndexBuffer_GUID, (void**)&pProxy);
-
-        // If so, use the original index buffer
-        if (pProxy)
-        {
+        if (CProxyDirect3DIndexBuffer* pProxy = CProxyDirect3DIndexBuffer::FromInterface(pIndexData))
             pIndexData = pProxy->GetOriginal();
-            SAFE_RELEASE(pProxy);
-        }
     }
     return pIndexData;
 }
@@ -2580,16 +2797,8 @@ IDirect3DBaseTexture9* CDirect3DEvents9::GetRealTexture(IDirect3DBaseTexture9* p
 {
     if (pTexture)
     {
-        // See if it's a proxy
-        CProxyDirect3DTexture* pProxy = NULL;
-        pTexture->QueryInterface(CProxyDirect3DTexture_GUID, (void**)&pProxy);
-
-        // If so, use the original texture
-        if (pProxy)
-        {
+        if (CProxyDirect3DTexture* pProxy = CProxyDirect3DTexture::FromInterface(pTexture))
             pTexture = pProxy->GetOriginal();
-            SAFE_RELEASE(pProxy);
-        }
     }
     return pTexture;
 }
@@ -2668,31 +2877,19 @@ HRESULT CDirect3DEvents9::CreateVertexDeclaration(IDirect3DDevice9* pDevice, CON
 /////////////////////////////////////////////////////////////
 HRESULT CDirect3DEvents9::SetVertexDeclaration(IDirect3DDevice9* pDevice, IDirect3DVertexDeclaration9* pDecl)
 {
-    if (pDecl)
+    ms_pBoundDecl = nullptr;
+    CProxyDirect3DVertexDeclaration* pProxy = CProxyDirect3DVertexDeclaration::FromInterface(pDecl);
+    if (pProxy)
     {
-        // See if it's a proxy
-        CProxyDirect3DVertexDeclaration* pProxy = NULL;
-        pDecl->QueryInterface(CProxyDirect3DVertexDeclaration_GUID, (void**)&pProxy);
-
-        // If so, use the original vertex declaration
-        if (pProxy)
-        {
-            pDecl = pProxy->GetOriginal();
-
-            // Update state info
-            CScopedActiveProxyDevice proxyDevice;
-            if (proxyDevice)
-            {
-                CProxyDirect3DDevice9::SD3DVertexDeclState* pInfo = MapFind(proxyDevice->m_VertexDeclMap, pProxy);
-                if (pInfo)
-                    g_pDeviceState->VertexDeclState = *pInfo;
-            }
-
-            SAFE_RELEASE(pProxy);
-        }
+        pDecl = pProxy->GetOriginal();
+        if (g_pDeviceState)
+            g_pDeviceState->VertexDeclState = pProxy->GetInfo();
     }
 
-    return pDevice->SetVertexDeclaration(pDecl);
+    const HRESULT hr = pDevice->SetVertexDeclaration(pDecl);
+    if (SUCCEEDED(hr))
+        ms_pBoundDecl = pProxy;
+    return hr;
 }
 
 ////////////////////////////////////////////////////////////////

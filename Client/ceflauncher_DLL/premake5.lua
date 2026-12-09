@@ -1,5 +1,6 @@
 project "CEFLauncher DLL"
 	language "C++"
+	cppdialect "C++20"
 	kind "SharedLib"
 	targetname "CEFLauncher_DLL"
 	targetdir(buildpath("mta/cef"))

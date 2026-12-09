@@ -54,8 +54,14 @@ public:
     virtual ~CProxyDirect3DTexture();
 
     IDirect3DTexture9* GetOriginal() { return m_pOriginal; }
+    static CProxyDirect3DTexture* FromInterface(void* pInterface)
+    {
+        return pInterface && *static_cast<void**>(pInterface) == ms_pVTable ? static_cast<CProxyDirect3DTexture*>(static_cast<IDirect3DTexture9*>(pInterface)) : nullptr;
+    }
 
 protected:
+    inline static void* ms_pVTable = nullptr;
+
     IDirect3DTexture9*                      m_pOriginal;
     int                                     m_iMemUsed;
     DWORD                                   m_dwUsage;

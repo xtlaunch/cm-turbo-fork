@@ -50,9 +50,17 @@ public:
     virtual ~CProxyDirect3DVertexBuffer();
 
     IDirect3DVertexBuffer9* GetOriginal() { return m_pOriginal; }
+    static CProxyDirect3DVertexBuffer* FromInterface(void* pInterface)
+    {
+        return pInterface && *static_cast<void**>(pInterface) == ms_pVTable ? static_cast<CProxyDirect3DVertexBuffer*>(static_cast<IDirect3DVertexBuffer9*>(pInterface)) : nullptr;
+    }
+    UINT                    GetLength() const { return m_iMemUsed; }
+    DWORD                   GetUsage() const { return m_dwUsage; }
     HRESULT                 DoLock(UINT OffsetToLock, UINT SizeToLock, void** ppbData, DWORD Flags);
 
 protected:
+    inline static void* ms_pVTable = nullptr;
+
     IDirect3DVertexBuffer9*                 m_pOriginal;
     uint                                    m_iMemUsed;
     DWORD                                   m_dwUsage;

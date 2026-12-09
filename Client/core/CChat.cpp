@@ -10,6 +10,8 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "CCmlMenuWeb.h"
+#include "CDebugView.h"
 #include <game/CGame.h>
 #include <game/CSettings.h>
 
@@ -485,6 +487,8 @@ void CChat::UpdateSmoothScroll(float* pfPixelScroll, int* piLineScroll)
 
 void CChat::Output(const char* szText, bool bColorCoded)
 {
+    if (!dynamic_cast<CDebugView*>(this))
+        CCmlMenuWeb::OnChatText(szText, bColorCoded);
     CChatLine*  pLine = NULL;
     const char* szRemainingText = szText;
     CColor      color = m_TextColor;

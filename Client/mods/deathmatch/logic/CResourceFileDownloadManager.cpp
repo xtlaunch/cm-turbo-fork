@@ -9,6 +9,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "CmlJoinTimer.h"
 
 ///////////////////////////////////////////////////////////////
 //
@@ -164,6 +165,7 @@ void CResourceFileDownloadManager::DoPulse()
         // Hide progress box if all groups done
         if (m_PendingFileDownloadList.empty())
         {
+            CmlJoinMark(SString("pobieranie koniec (%u MB)", static_cast<unsigned int>(GetTransferBox()->GetDownloadTotalSize() / 1048576)));
             m_bIsTransferingFiles = false;
             GetTransferBox()->Hide();
 
@@ -191,6 +193,7 @@ void CResourceFileDownloadManager::AddDownloadSize(int iSize)
 {
     if (!m_bIsTransferingFiles)
     {
+        CmlJoinMark("pobieranie start");
         GetTransferBox()->Show();
         m_bIsTransferingFiles = true;
         for (auto serverInfo : m_HttpServerList)

@@ -11,6 +11,9 @@
 
 #pragma once
 
+#include <deque>
+#include <unordered_map>
+
 #include <game/CRenderWare.h>
 #include "CModelInfoSA.h"
 #include "CRenderWareSA.ShaderSupport.h"
@@ -44,6 +47,7 @@ public:
 
     // Reads and parses a DFF file specified by a path (szDFF) into a CModelInfo identified by the object id (usModelID)
     RpClump* ReadDFF(const SString& strFilename, const SString& buffer, unsigned short usModelID, bool bLoadEmbeddedCollisions);
+    SString  TakeLastLoadError() override { return std::exchange(m_strLastLoadError, {}); }
 
     // Destroys a DFF instance
     void DestroyDFF(RpClump* pClump);
@@ -123,10 +127,13 @@ public:
     void                ResetStats();
     void                GetShaderReplacementStats(SShaderReplacementStats& outStats);
     CModelTexturesInfo* GetModelTexturesInfo(ushort usModelId);
+    void                CmlUsePrivateTxd(ushort usModelId);
 
     RwFrame* GetFrameFromName(RpClump* pRoot, SString strName);
 
-    static void  StaticSetHooks();
+    static void         StaticSetHooks();
+    static void         SetVehicleMaterialMerge(bool bEnabled);
+    static unsigned int GetVehicleMaterialMergeCount();
     static void  StaticSetClothesReplacingHooks();
     static void  RwTexDictionaryRemoveTexture(RwTexDictionary* pTXD, RwTexture* pTex);
     static bool  RwTexDictionaryContainsTexture(RwTexDictionary* pTXD, RwTexture* pTex);
@@ -142,6 +149,11 @@ public:
     void      SpecialRemovedTexture(RwTexture* texture);
     STexInfo* CreateTexInfo(const STexTag& texTag, const SString& strTextureName, CD3DDUMMY* pD3DData);
     void      DestroyTexInfo(STexInfo* pTexInfo);
+    void      RemoveTexInfoForTexture(RwTexture* pTex);
+    void      PulseDestroyQueue();
+    void      CmlMemoryGuard();
+    bool      MakeRoomForLoad();
+    void      DrainDestroyQueue(TIMEUS uiBudgetUs);
 
     static void GetClumpAtomicList(RpClump* pClump, std::vector<RpAtomic*>& outAtomicList);
     static bool DoContainTheSameGeometry(RpClump* pClumpA, RpClump* pClumpB, RpAtomic* pAtomicB);
@@ -154,6 +166,14 @@ public:
 
     // Watched world textures
     std::multimap<ushort, STexInfo*>    m_TexInfoMap;
+    std::unordered_multimap<const RwTexture*, std::multimap<ushort, STexInfo*>::iterator> m_TexInfoByTexture;
+    std::deque<RwTexture*>              m_TextureDestroyQueue;
+    std::deque<RpClump*>                m_ClumpDestroyQueue;
+    DWORD                               m_dwCmlGuardAt = 0;
+    DWORD                               m_dwCmlGuardSaidAt = 0;
+    DWORD                               m_dwCmlCapAt = 0;
+    size_t                              m_uiCmlCapBytes = 0;
+    SString                             m_strLastLoadError;
     CFastHashMap<CD3DDUMMY*, STexInfo*> m_D3DDataTexInfoMap;
     CClientEntityBase*                  m_pRenderingClientEntity;
     ushort                              m_usRenderingEntityModelId;

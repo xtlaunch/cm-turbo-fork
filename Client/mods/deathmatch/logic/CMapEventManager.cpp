@@ -11,6 +11,30 @@
 #include "StdInc.h"
 bool g_bAllowAspectRatioAdjustment = false;
 
+static void CmlPushEventElement(lua_State* L, CLuaMain* pVM, CClientEntity* pElement)
+{
+    if (pElement)
+    {
+        if (pElement->IsBeingDeleted())
+        {
+            lua_pushboolean(L, false);
+            return;
+        }
+        ElementID ID = pElement->GetID();
+        if (ID != INVALID_ELEMENT_ID)
+        {
+            lua_pushobject(L, pVM->IsOOPEnabled() ? CLuaClassDefs::GetEntityClass(pElement) : NULL, (void*)reinterpret_cast<unsigned int*>(ID.Value()));
+            return;
+        }
+    }
+    lua_pushnil(L);
+}
+
+static void CmlPushEventResource(lua_State* L, CLuaMain* pVM, CResource* pResource)
+{
+    lua_pushobject(L, pVM->IsOOPEnabled() ? CLuaClassDefs::GetResourceClass(pResource) : NULL, (void*)reinterpret_cast<unsigned int*>(pResource->GetScriptID()));
+}
+
 CMapEventManager::CMapEventManager()
 {
     m_bIteratingList = false;
@@ -134,6 +158,11 @@ bool CMapEventManager::Call(const char* szName, const CLuaArguments& Arguments, 
     TIMEUS  startTimeCall = GetTimeUs();
     SString strStatus;
 
+    const bool bCmlProf = CmlProfOn();
+    const int  iCmlProfSection = bCmlProf && (!strcmp(szName, "onClientRender") || !strcmp(szName, "onClientPreRender") || !strcmp(szName, "onClientHUDRender"))
+                                     ? CML_PROF_LUA_RENDER
+                                     : CML_PROF_LUA_EVENT;
+
     // Check for multi-threading slipups
     assert(IsMainThread());
 
@@ -170,7 +199,8 @@ bool CMapEventManager::Call(const char* szName, const CLuaArguments& Arguments, 
                     int luaStackPointer = lua_gettop(pState);
 #endif
 
-                    TIMEUS startTime = GetTimeUs();
+                    const bool   timingActive = CClientPerfStatLuaTiming::GetSingleton()->IsActive();
+                    const TIMEUS startTime = timingActive ? GetTimeUs() : 0;
 
                     // Aspect ratio adjustment bodges
                     if (pMapEvent->ShouldAllowAspectRatioAdjustment())
@@ -185,80 +215,103 @@ bool CMapEventManager::Call(const char* szName, const CLuaArguments& Arguments, 
                     if (bEnabled)
                         g_pCore->LogEvent(0, "Lua Event", pMapEvent->GetVM()->GetScriptName(), szName);
 
-                    if (!g_pClientGame->GetDebugHookManager()->OnPreEventFunction(szName, Arguments, pSource, nullptr, pMapEvent))
+                    CDebugHookManager* pHooks = g_pClientGame->GetDebugHookManager();
+                    if (pHooks->HasPreEventFunctionHooks() && !pHooks->OnPreEventFunction(szName, Arguments, pSource, nullptr, pMapEvent))
                         continue;
 
-                    // Store the current values of the globals
-                    lua_getglobal(pState, "source");
-                    CLuaArgument OldSource(pState, -1);
-                    lua_pop(pState, 1);
+                    if (bCmlProf)
+                        g_pCore->CmlProfBegin(iCmlProfSection, pMapEvent->GetVM()->CmlProfTag());
 
-                    lua_getglobal(pState, "this");
-                    CLuaArgument OldThis(pState, -1);
-                    lua_pop(pState, 1);
+                    CLuaMain*  pTopLuaMain = g_pClientGame->GetScriptDebugging()->GetTopLuaMain();
+                    CResource* pSourceResource = pTopLuaMain ? pTopLuaMain->GetResource() : NULL;
+                    CLuaMain*  pVM = pMapEvent->GetVM();
+                    const int  iTop = lua_gettop(pState);
+                    const int  iGlobalsRef = pVM->GetEventHandlerGlobalsFuncRef();
+                    LUA_CHECKSTACK(pState, 8 + Arguments.Count());
 
-                    lua_getglobal(pState, "sourceResource");
-                    CLuaArgument OldResource(pState, -1);
-                    lua_pop(pState, 1);
-
-                    lua_getglobal(pState, "sourceResourceRoot");
-                    CLuaArgument OldResourceRoot(pState, -1);
-                    lua_pop(pState, 1);
-
-                    lua_getglobal(pState, "eventName");
-                    CLuaArgument OldEventName(pState, -1);
-                    lua_pop(pState, 1);
-
-                    // Set the "source", "this", "sourceResource" and the "sourceResourceRoot" globals on that VM
-                    lua_pushelement(pState, pSource);
-                    lua_setglobal(pState, "source");
-
-                    lua_pushelement(pState, pThis);
-                    lua_setglobal(pState, "this");
-
-                    CLuaMain*  pLuaMain = g_pClientGame->GetScriptDebugging()->GetTopLuaMain();
-                    CResource* pSourceResource = pLuaMain ? pLuaMain->GetResource() : NULL;
-                    if (pSourceResource)
+                    if (iGlobalsRef > 0)
                     {
-                        lua_pushresource(pState, pSourceResource);
-                        lua_setglobal(pState, "sourceResource");
+                        lua_getref(pState, iGlobalsRef);
+                        lua_getref(pState, pMapEvent->GetLuaFunction().ToInt());
+                        if (!lua_isnil(pState, -1))
+                        {
+                            CmlPushEventElement(pState, pVM, pSource);
+                            CmlPushEventElement(pState, pVM, pThis);
+                            if (pSourceResource)
+                            {
+                                CmlPushEventResource(pState, pVM, pSourceResource);
+                                CmlPushEventElement(pState, pVM, pSourceResource->GetResourceDynamicEntity());
+                            }
+                            else
+                            {
+                                lua_pushnil(pState);
+                                lua_pushnil(pState);
+                            }
+                            lua_pushstring(pState, szName);
+                            Arguments.PushArguments(pState);
 
-                        lua_pushelement(pState, pSourceResource->GetResourceDynamicEntity());
-                        lua_setglobal(pState, "sourceResourceRoot");
+                            const TIMEUS fnStart = timingActive ? GetTimeUs() : 0;
+                            pVM->ResetInstructionCount();
+                            const int iRet = pVM->PCall(pState, 6 + Arguments.Count(), 0, 0);
+                            if (iRet == LUA_ERRRUN || iRet == LUA_ERRMEM)
+                                g_pClientGame->GetScriptDebugging()->LogPCallError(pState, ConformResourcePath(lua_tostring(pState, -1)));
+                            else if (timingActive)
+                                CClientPerfStatLuaTiming::GetSingleton()->UpdateLuaTiming(pVM, pVM->GetFunctionTag(pMapEvent->GetLuaFunction().ToInt()),
+                                                                                          GetTimeUs() - fnStart);
+                        }
+                        lua_settop(pState, iTop);
                     }
                     else
                     {
-                        lua_pushnil(pState);
+                        lua_getglobal(pState, "source");
+                        lua_getglobal(pState, "this");
+                        lua_getglobal(pState, "sourceResource");
+                        lua_getglobal(pState, "sourceResourceRoot");
+                        lua_getglobal(pState, "eventName");
+
+                        CmlPushEventElement(pState, pVM, pSource);
+                        lua_setglobal(pState, "source");
+                        CmlPushEventElement(pState, pVM, pThis);
+                        lua_setglobal(pState, "this");
+                        if (pSourceResource)
+                        {
+                            CmlPushEventResource(pState, pVM, pSourceResource);
+                            lua_setglobal(pState, "sourceResource");
+                            CmlPushEventElement(pState, pVM, pSourceResource->GetResourceDynamicEntity());
+                            lua_setglobal(pState, "sourceResourceRoot");
+                        }
+                        else
+                        {
+                            lua_pushnil(pState);
+                            lua_setglobal(pState, "sourceResource");
+                            lua_pushnil(pState);
+                            lua_setglobal(pState, "sourceResourceRoot");
+                        }
+                        lua_pushstring(pState, szName);
+                        lua_setglobal(pState, "eventName");
+
+                        pMapEvent->Call(Arguments);
+
+                        lua_settop(pState, iTop + 5);
+                        lua_pushvalue(pState, iTop + 1);
+                        lua_setglobal(pState, "source");
+                        lua_pushvalue(pState, iTop + 2);
+                        lua_setglobal(pState, "this");
+                        lua_pushvalue(pState, iTop + 3);
                         lua_setglobal(pState, "sourceResource");
-
-                        lua_pushnil(pState);
+                        lua_pushvalue(pState, iTop + 4);
                         lua_setglobal(pState, "sourceResourceRoot");
+                        lua_pushvalue(pState, iTop + 5);
+                        lua_setglobal(pState, "eventName");
+                        lua_settop(pState, iTop);
                     }
-
-                    lua_pushstring(pState, szName);
-                    lua_setglobal(pState, "eventName");
-
-                    // Call it
-                    pMapEvent->Call(Arguments);
                     bCalled = true;
 
-                    g_pClientGame->GetDebugHookManager()->OnPostEventFunction(szName, Arguments, pSource, nullptr, pMapEvent);
+                    if (pHooks->HasPostEventFunctionHooks())
+                        pHooks->OnPostEventFunction(szName, Arguments, pSource, nullptr, pMapEvent);
 
-                    // Reset the globals on that VM
-                    OldSource.Push(pState);
-                    lua_setglobal(pState, "source");
-
-                    OldThis.Push(pState);
-                    lua_setglobal(pState, "this");
-
-                    OldResource.Push(pState);
-                    lua_setglobal(pState, "sourceResource");
-
-                    OldResourceRoot.Push(pState);
-                    lua_setglobal(pState, "sourceResourceRoot");
-
-                    OldEventName.Push(pState);
-                    lua_setglobal(pState, "eventName");
+                    if (bCmlProf)
+                        g_pCore->CmlProfEnd();
 
 #if MTA_DEBUG
                     assert(lua_gettop(pState) == luaStackPointer);
@@ -271,13 +324,16 @@ bool CMapEventManager::Call(const char* szName, const CLuaArguments& Arguments, 
                         g_bAllowAspectRatioAdjustment = false;
                     }
 
-                    TIMEUS deltaTimeUs = GetTimeUs() - startTime;
+                    if (timingActive)
+                    {
+                        TIMEUS deltaTimeUs = GetTimeUs() - startTime;
 
-                    if (deltaTimeUs > 3000)
-                        if (IS_TIMING_CHECKPOINTS())
-                            strStatus += SString(" (%s %d ms)", pMapEvent->GetVM()->GetScriptName(), deltaTimeUs / 1000);
+                        if (deltaTimeUs > 3000)
+                            if (IS_TIMING_CHECKPOINTS())
+                                strStatus += SString(" (%s %d ms)", pMapEvent->GetVM()->GetScriptName(), deltaTimeUs / 1000);
 
-                    CClientPerfStatLuaTiming::GetSingleton()->UpdateLuaTiming(pMapEvent->GetVM(), szName, deltaTimeUs);
+                        CClientPerfStatLuaTiming::GetSingleton()->UpdateLuaTiming(pMapEvent->GetVM(), szName, deltaTimeUs);
+                    }
                 }
             }
         }

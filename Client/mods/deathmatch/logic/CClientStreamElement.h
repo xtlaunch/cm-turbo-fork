@@ -52,14 +52,19 @@ public:
     virtual bool IsVisibleInAllDimensions() { return false; };
 
 private:
+    friend class CClientStreamer;
+    friend class CClientStreamSector;
+
     void SetStreamRow(CClientStreamSectorRow* pRow) { m_pStreamRow = pRow; }
     void SetStreamSector(CClientStreamSector* pSector) { m_pStreamSector = pSector; }
     void SetExpDistance(float fDistance) { m_fExpDistance = fDistance; }
+    void UpdateExpDistance(const CVector& vecCamera, float fMaxDistance);
 
     CClientStreamSectorRow* m_pStreamRow;
     CClientStreamSector*    m_pStreamSector;
     CVector                 m_vecStreamPosition;
     float                   m_fExpDistance;
+    bool                    m_bInActiveList = false;
     unsigned short          m_usStreamReferences, m_usStreamReferencesScript;
 
 protected:

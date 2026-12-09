@@ -29,6 +29,8 @@ public:
     bool         IsLoaded() const override { return m_library != nullptr; }
     CClientBase* GetClient() override { return m_client; }
 
+    const SString& GetLoadError() const { return m_strLoadError; }
+
     bool TriggerCommand(const char* commandName, size_t commandNameLength, const void* userdata, size_t userdataSize) const override;
 
 public:
@@ -38,6 +40,7 @@ public:
 
     bool Load(const char* arguments);
     void Unload();
+    void WarmFiles();
 
 private:
     bool Start();
@@ -57,4 +60,5 @@ private:
     HMODULE      m_library{};
     CClientBase* m_client{};
     std::string  m_arguments;
+    SString      m_strLoadError;
 };

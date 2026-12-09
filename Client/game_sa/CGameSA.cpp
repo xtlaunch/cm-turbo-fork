@@ -215,7 +215,7 @@ CGameSA::CGameSA()
         m_Pools->SetPoolCapacity(TASK_POOL, 5000);                                     // Default is 500
         m_Pools->SetPoolCapacity(OBJECT_POOL, MAX_OBJECTS);                            // Default is 350
         m_Pools->SetPoolCapacity(EVENT_POOL, 5000);                                    // Default is 200
-        m_Pools->SetPoolCapacity(COL_MODEL_POOL, 12000);                               // Default is 10150
+        m_Pools->SetPoolCapacity(COL_MODEL_POOL, 20000);                               // Default is 10150
         m_Pools->SetPoolCapacity(ENV_MAP_MATERIAL_POOL, 16000);                        // Default is 4096
         m_Pools->SetPoolCapacity(ENV_MAP_ATOMIC_POOL, 4000);                           // Default is 1024
         m_Pools->SetPoolCapacity(SPEC_MAP_MATERIAL_POOL, 16000);                       // Default is 4096
@@ -1106,6 +1106,16 @@ void CGameSA::RestoreGameWorld()
 
     m_pIplStore->SetDynamicIplStreamingEnabled(true, [](CIplSAInterface* ipl) { return memcmp("barriers", ipl->name, 8) != 0; });
     m_isGameWorldRemoved = false;
+}
+
+void CGameSA::SetVehicleMaterialMerge(bool bEnabled)
+{
+    CRenderWareSA::SetVehicleMaterialMerge(bEnabled);
+}
+
+unsigned int CGameSA::GetVehicleMaterialMergeCount()
+{
+    return CRenderWareSA::GetVehicleMaterialMergeCount();
 }
 
 bool CGameSA::SetBuildingPoolSize(size_t size)

@@ -14,8 +14,10 @@
 #include "CBmxSA.h"
 #include "CBoatSA.h"
 #include "CBuildingSA.h"
+#include "CColModelSA.h"
 #include "CGameSA.h"
 #include "CHeliSA.h"
+#include "CModelInfoSA.h"
 #include "CMonsterTruckSA.h"
 #include "CPlaneSA.h"
 #include "CPlayerPedSA.h"
@@ -74,10 +76,55 @@ inline bool CPoolsSA::AddVehicleToPool(CClientVehicle* pClientVehicle, CVehicleS
     return true;
 }
 
+static void BorrowParentCollision(CModelInfoSA* pModelInfo, CBaseModelInfoSAInterface* pInterface)
+{
+    const unsigned int uiParent = pModelInfo->GetParentID();
+    auto*              pParentInfo = uiParent ? static_cast<CModelInfoSA*>(pGame->GetModelInfo(uiParent)) : nullptr;
+    auto*              pParent = pParentInfo ? pParentInfo->GetInterface() : nullptr;
+    if (!pParent || pParent == pInterface || !pParent->pColModel || !pParent->pColModel->m_data)
+        return;
+    pInterface->pColModel = pParent->pColModel;
+    pInterface->usFlags &= ~0x880;
+}
+
 CVehicle* CPoolsSA::AddVehicle(CClientVehicle* pClientVehicle, std::uint16_t model, std::uint8_t variation, std::uint8_t variation2) noexcept
 {
     if (m_vehiclePool.ulCount >= MAX_VEHICLES)
         return nullptr;
+
+    // Ensure collision model is fully loaded to prevent crash at 0x002a65ef in SetupSuspensionLines
+    CModelInfoSA* pModelInfo = static_cast<CModelInfoSA*>(pGame->GetModelInfo(model));
+    if (!pModelInfo || !pModelInfo->GetInterface())
+        return nullptr;
+    
+    CBaseModelInfoSAInterface* pModelInterface = pModelInfo->GetInterface();
+
+    if (!pModelInterface->pColModel)
+    {
+        // Collision model pointer is NULL - try loading
+        pGame->GetStreaming()->LoadAllRequestedModels(false, "CPoolsSA::AddVehicle");
+        
+        if (!pModelInterface->pColModel || !pModelInterface->pColModel->m_data)
+            BorrowParentCollision(pModelInfo, pModelInterface);
+
+        // Re-check after loading - still NULL means loading failed
+        if (!pModelInterface->pColModel)
+            return nullptr;
+    }
+    
+    // Check if collision data (m_pColData) is loaded
+    if (!pModelInterface->pColModel->m_data)
+    {
+        // Collision data not loaded - force load
+        pGame->GetStreaming()->LoadAllRequestedModels(false, "CPoolsSA::AddVehicle");
+        
+        if (!pModelInterface->pColModel->m_data)
+            BorrowParentCollision(pModelInfo, pModelInterface);
+
+        // Re-check after loading - still not loaded means loading failed
+        if (!pModelInterface->pColModel->m_data)
+            return nullptr;
+    }
 
     MemSetFast((void*)VAR_CVehicle_Variation1, variation, 1);
     MemSetFast((void*)VAR_CVehicle_Variation2, variation2, 1);
@@ -338,6 +385,30 @@ void CPoolsSA::DeleteAllObjects()
         CObjectSA* pObject = m_objectPool.arrayOfClientEntities[m_objectPool.ulCount - 1].pEntity;
 
         RemoveObject(pObject);
+    }
+}
+
+//
+// Detached car parts (e.g. doors spawned by CAutomobile::SpawnFlyingComponent) keep the model
+// index of the vehicle they came from, so CObject::Render can repaint them with that vehicle's
+// colours and CObject's destructor can release its model reference. Called when a vehicle model
+// info is deallocated, so the parts can't dereference the freed model info anymore.
+//
+void CPoolsSA::ResetDetachedCarPartsRefModel(std::uint16_t usModelID) noexcept
+{
+    CPoolSAInterface<CObjectSAInterface>* pObjectPool = *m_ppObjectPoolInterface;
+
+    for (int i = 0; i < pObjectPool->m_nSize; i++)
+    {
+        if (pObjectPool->IsEmpty(i))
+            continue;
+
+        CObjectSAInterface* pObject = pObjectPool->GetObject(i);
+        if (pObject->sRefModelIndex == static_cast<short>(usModelID))
+        {
+            pObject->sRefModelIndex = -1;
+            pObject->bChangesVehColor = false;
+        }
     }
 }
 
@@ -812,7 +883,7 @@ int CPoolsSA::GetPoolDefaultModdedCapacity(ePools pool)
         case VEHICLE_POOL:
             return 110;
         case COL_MODEL_POOL:
-            return 12000;
+            return 20000;
         case TASK_POOL:
             return 5000;
         case EVENT_POOL:

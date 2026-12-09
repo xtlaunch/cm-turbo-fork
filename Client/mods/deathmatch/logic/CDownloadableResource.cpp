@@ -13,6 +13,25 @@
 
 static bool    s_bChecksumBatchActive = false;
 static int64_t s_checksumBatchAccumMs = 0;
+static bool    s_bDeferChecksum = false;
+
+void CDownloadableResource::SetDeferChecksum(bool bDefer)
+{
+    s_bDeferChecksum = bDefer;
+}
+
+int64_t CDownloadableResource::ChecksumBudgetLeftMs()
+{
+    if (!s_bChecksumBatchActive)
+        return 5000;
+    return s_checksumBatchAccumMs >= 5000 ? 0 : 5000 - s_checksumBatchAccumMs;
+}
+
+void CDownloadableResource::AddChecksumTimeMs(int64_t iMs)
+{
+    if (s_bChecksumBatchActive)
+        s_checksumBatchAccumMs += iMs;
+}
 
 void CDownloadableResource::BeginChecksumBatch()
 {
@@ -45,7 +64,8 @@ CDownloadableResource::CDownloadableResource(CResource* pResource, eResourceType
     m_bModifedByScript = false;
     m_bClientChecksumVerified = false;
 
-    GenerateClientChecksum();
+    if (!s_bDeferChecksum)
+        GenerateClientChecksum();
     g_pClientGame->GetResourceManager()->OnAddResourceFile(this);
 }
 

@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <limits>
 
+
 IMPLEMENT_ENUM_BEGIN(EStateGroup)
 ADD_ENUM(STATE_GROUP_RENDER, "renderState")
 ADD_ENUM(STATE_GROUP_STAGE, "stageState")
@@ -375,6 +376,9 @@ HRESULT CEffectParameters::Begin(UINT* pPasses, DWORD Flags, bool bWorldRender)
         CGraphics::GetSingleton().GetRenderItemManager()->SaveReadableDepthBuffer();
     }
 
+    if (m_SecondaryRenderTargetList.empty())
+        return m_pD3DEffect->Begin(pPasses, Flags);
+
     LPDIRECT3DDEVICE9 pDevice = nullptr;
     m_pD3DEffect->GetDevice(&pDevice);
 
@@ -479,97 +483,112 @@ bool CEffectParameters::ApplyCommonHandles()
     if (!m_bUsesCommonHandles)
         return false;
 
-    if (!m_pD3DEffect)
+    if (!m_pD3DEffect || !m_pDevice)
         return false;
 
     assert(g_pDeviceState);
 
-    LPDIRECT3DDEVICE9 pDevice = nullptr;
-    if (FAILED(m_pD3DEffect->GetDevice(&pDevice)) || !pDevice)
-        return false;
+    SAppliedCommonValues& last = m_AppliedCommon;
+    const bool            bForce = !last.bValid || m_bCommonHandlesOverridden;
 
-    D3DXMATRIX matWorld, matView, matProjection;
-    pDevice->GetTransform(D3DTS_WORLD, &matWorld);
-    pDevice->GetTransform(D3DTS_VIEW, &matView);
-    pDevice->GetTransform(D3DTS_PROJECTION, &matProjection);
+    D3DXMATRIX        matWorldRead, matViewRead, matProjectionRead;
+    const D3DXMATRIX* pWorld = &matWorldRead;
+    const D3DXMATRIX* pView = &matViewRead;
+    const D3DXMATRIX* pProjection = &matProjectionRead;
+    m_pDevice->GetTransform(D3DTS_WORLD, &matWorldRead);
+    m_pDevice->GetTransform(D3DTS_VIEW, &matViewRead);
+    m_pDevice->GetTransform(D3DTS_PROJECTION, &matProjectionRead);
 
-    // Set matrices
-    if (m_CommonHandles.hWorld)
-        m_pD3DEffect->SetMatrix(m_CommonHandles.hWorld, &matWorld);
+    const bool bWorld = bForce || memcmp(&last.matWorld, pWorld, sizeof(D3DXMATRIX)) != 0;
+    const bool bView = bForce || memcmp(&last.matView, pView, sizeof(D3DXMATRIX)) != 0;
+    const bool bProjection = bForce || memcmp(&last.matProjection, pProjection, sizeof(D3DXMATRIX)) != 0;
 
-    if (m_CommonHandles.hView)
-        m_pD3DEffect->SetMatrix(m_CommonHandles.hView, &matView);
+    if (bWorld)
+        last.matWorld = *pWorld;
+    if (bView)
+        last.matView = *pView;
+    if (bProjection)
+        last.matProjection = *pProjection;
 
-    if (m_CommonHandles.hProjection)
+    const D3DXMATRIX& matWorld = last.matWorld;
+    const D3DXMATRIX& matView = last.matView;
+    const D3DXMATRIX& matProjection = last.matProjection;
+
+    if (bWorld)
+    {
+        if (m_CommonHandles.hWorld)
+            m_pD3DEffect->SetMatrix(m_CommonHandles.hWorld, &matWorld);
+
+        if (m_CommonHandles.hWorldInvTr)
+        {
+            D3DXMATRIX matWorldTr;
+            D3DXMatrixTranspose(&matWorldTr, &matWorld);
+            D3DXMATRIX matWorldInvTr;
+            D3DXMatrixInverse(&matWorldInvTr, NULL, &matWorldTr);
+            m_pD3DEffect->SetMatrix(m_CommonHandles.hWorldInvTr, &matWorldInvTr);
+        }
+    }
+
+    if (bView)
+    {
+        if (m_CommonHandles.hView)
+            m_pD3DEffect->SetMatrix(m_CommonHandles.hView, &matView);
+
+        if (m_CommonHandles.hViewInvTr)
+        {
+            D3DXMATRIX matViewTr;
+            D3DXMatrixTranspose(&matViewTr, &matView);
+            D3DXMATRIX matViewInvTr;
+            D3DXMatrixInverse(&matViewInvTr, NULL, &matViewTr);
+            m_pD3DEffect->SetMatrix(m_CommonHandles.hViewInvTr, &matViewInvTr);
+        }
+
+        if (m_CommonHandles.hViewInv || m_CommonHandles.hCamPos || m_CommonHandles.hCamDir)
+        {
+            D3DXMatrixInverse(&last.matViewInv, NULL, &matView);
+
+            if (m_CommonHandles.hViewInv)
+                m_pD3DEffect->SetMatrix(m_CommonHandles.hViewInv, &last.matViewInv);
+
+            if (m_CommonHandles.hCamPos)
+                m_pD3DEffect->SetFloatArray(m_CommonHandles.hCamPos, &last.matViewInv.m[3][0], 3);
+
+            if (m_CommonHandles.hCamDir)
+                m_pD3DEffect->SetFloatArray(m_CommonHandles.hCamDir, &last.matViewInv.m[2][0], 3);
+        }
+    }
+
+    if (bProjection && m_CommonHandles.hProjection)
         m_pD3DEffect->SetMatrix(m_CommonHandles.hProjection, &matProjection);
 
-    if (m_CommonHandles.hWorldView)
+    if ((bWorld || bView) && m_CommonHandles.hWorldView)
     {
         D3DXMATRIX matWorldView = matWorld * matView;
         m_pD3DEffect->SetMatrix(m_CommonHandles.hWorldView, &matWorldView);
     }
 
-    if (m_CommonHandles.hWorldViewProj)
+    if ((bWorld || bView || bProjection) && m_CommonHandles.hWorldViewProj)
     {
         D3DXMATRIX matWorldViewProj = matWorld * matView * matProjection;
         m_pD3DEffect->SetMatrix(m_CommonHandles.hWorldViewProj, &matWorldViewProj);
     }
 
-    if (m_CommonHandles.hViewProj)
+    if ((bView || bProjection) && m_CommonHandles.hViewProj)
     {
         D3DXMATRIX matViewProj = matView * matProjection;
         m_pD3DEffect->SetMatrix(m_CommonHandles.hViewProj, &matViewProj);
     }
 
-    D3DXMATRIX  matViewInv;
-    D3DXMATRIX* pmatViewInv = NULL;
-    if (m_CommonHandles.hViewInv)
-    {
-        pmatViewInv = D3DXMatrixInverse(&matViewInv, NULL, &matView);
-        m_pD3DEffect->SetMatrix(m_CommonHandles.hViewInv, &matViewInv);
-    }
-
-    if (m_CommonHandles.hWorldInvTr)
-    {
-        D3DXMATRIX matWorldTr;
-        D3DXMatrixTranspose(&matWorldTr, &matWorld);
-        D3DXMATRIX matWorldInvTr;
-        D3DXMatrixInverse(&matWorldInvTr, NULL, &matWorldTr);
-        m_pD3DEffect->SetMatrix(m_CommonHandles.hWorldInvTr, &matWorldInvTr);
-    }
-
-    if (m_CommonHandles.hViewInvTr)
-    {
-        D3DXMATRIX matViewTr;
-        D3DXMatrixTranspose(&matViewTr, &matView);
-        D3DXMATRIX matViewInvTr;
-        D3DXMatrixInverse(&matViewInvTr, NULL, &matViewTr);
-        m_pD3DEffect->SetMatrix(m_CommonHandles.hViewInvTr, &matViewInvTr);
-    }
-
-    // Set camera position
-    if (m_CommonHandles.hCamPos)
-    {
-        if (!pmatViewInv)
-            pmatViewInv = D3DXMatrixInverse(&matViewInv, NULL, &matView);
-
-        D3DXVECTOR3 vecCamPos(matViewInv.m[3][0], matViewInv.m[3][1], matViewInv.m[3][2]);
-        m_pD3DEffect->SetFloatArray(m_CommonHandles.hCamPos, (float*)&vecCamPos, 3);
-    }
-
-    // Set camera direction
-    if (m_CommonHandles.hCamDir)
-    {
-        if (!pmatViewInv)
-            pmatViewInv = D3DXMatrixInverse(&matViewInv, NULL, &matView);
-
-        D3DXVECTOR3 vecCamDir(matViewInv.m[2][0], matViewInv.m[2][1], matViewInv.m[2][2]);
-        m_pD3DEffect->SetFloatArray(m_CommonHandles.hCamDir, (float*)&vecCamDir, 3);
-    }
-
     // Set time
     if (m_CommonHandles.hTime)
-        m_pD3DEffect->SetFloat(m_CommonHandles.hTime, GetTickCount64_() * 0.001f);
+    {
+        const float fTime = GetTickCount64_() * 0.001f;
+        if (bForce || fTime != last.fTime)
+        {
+            last.fTime = fTime;
+            m_pD3DEffect->SetFloat(m_CommonHandles.hTime, fTime);
+        }
+    }
 
     // Set light
     if (m_CommonHandles.hLightAmbient || m_CommonHandles.hLightDiffuse || m_CommonHandles.hLightSpecular || m_CommonHandles.hLightDirection)
@@ -578,63 +597,90 @@ bool CEffectParameters::ApplyCommonHandles()
         float       fStrongestDiffuseScore = -1;
         D3DXCOLOR   strongestDiffuse(0, 0, 0, 0);
         D3DXCOLOR   strongestSpecular(0, 0, 0, 0);
-        D3DXVECTOR3 strongestDirection(0, 0, -1);
+        D3DXVECTOR4 strongestDirection(0, 0, -1, 0);
         for (uint i = 0; i < 4; i++)
         {
             BOOL bEnabled;
-            if (SUCCEEDED(pDevice->GetLightEnable(i, &bEnabled)) && bEnabled)
+            if (FAILED(m_pDevice->GetLightEnable(i, &bEnabled)) || !bEnabled)
+                continue;
+
+            D3DLIGHT9 lightRead;
+            m_pDevice->GetLight(i, &lightRead);
+            const D3DLIGHT9* pLight = &lightRead;
+            if (pLight->Type == D3DLIGHT_DIRECTIONAL)
             {
-                D3DLIGHT9 D3DLight;
-                pDevice->GetLight(i, &D3DLight);
-                if (D3DLight.Type == D3DLIGHT_DIRECTIONAL)
+                totalAmbient += pLight->Ambient;
+                float fScore = pLight->Diffuse.r + pLight->Diffuse.g + pLight->Diffuse.b;
+                if (fScore > fStrongestDiffuseScore)
                 {
-                    totalAmbient += D3DLight.Ambient;
-                    float fScore = D3DLight.Diffuse.r + D3DLight.Diffuse.g + D3DLight.Diffuse.b;
-                    if (fScore > fStrongestDiffuseScore)
-                    {
-                        fStrongestDiffuseScore = fScore;
-                        strongestDiffuse = D3DLight.Diffuse;
-                        strongestSpecular = D3DLight.Specular;
-                        strongestDirection = D3DLight.Direction;
-                    }
+                    fStrongestDiffuseScore = fScore;
+                    strongestDiffuse = pLight->Diffuse;
+                    strongestSpecular = pLight->Specular;
+                    strongestDirection = D3DXVECTOR4(pLight->Direction.x, pLight->Direction.y, pLight->Direction.z, 0);
                 }
             }
         }
 
-        if (m_CommonHandles.hLightAmbient)
+        totalAmbient.a = std::min(totalAmbient.a, 1.0f);
+        totalAmbient.r = std::min(totalAmbient.r, 1.0f);
+        totalAmbient.g = std::min(totalAmbient.g, 1.0f);
+        totalAmbient.b = std::min(totalAmbient.b, 1.0f);
+
+        auto applyVector = [&](D3DXHANDLE hHandle, auto& lastValue, const auto& value)
         {
-            totalAmbient.a = std::min(totalAmbient.a, 1.0f);
-            totalAmbient.r = std::min(totalAmbient.r, 1.0f);
-            totalAmbient.g = std::min(totalAmbient.g, 1.0f);
-            totalAmbient.b = std::min(totalAmbient.b, 1.0f);
-            m_pD3DEffect->SetFloatArray(m_CommonHandles.hLightAmbient, (float*)&totalAmbient, 4);
-        }
-
-        if (m_CommonHandles.hLightDiffuse)
-            m_pD3DEffect->SetFloatArray(m_CommonHandles.hLightDiffuse, (float*)&strongestDiffuse, 4);
-
-        if (m_CommonHandles.hLightSpecular)
-            m_pD3DEffect->SetFloatArray(m_CommonHandles.hLightSpecular, (float*)&strongestSpecular, 4);
-
-        if (m_CommonHandles.hLightDirection)
-            m_pD3DEffect->SetFloatArray(m_CommonHandles.hLightDirection, (float*)&strongestDirection, 4);
+            if (!hHandle || (!bForce && memcmp(&lastValue, &value, sizeof(value)) == 0))
+                return;
+            lastValue = value;
+            m_pD3DEffect->SetFloatArray(hHandle, (const float*)&value, 4);
+        };
+        applyVector(m_CommonHandles.hLightAmbient, last.ambient, totalAmbient);
+        applyVector(m_CommonHandles.hLightDiffuse, last.diffuse, strongestDiffuse);
+        applyVector(m_CommonHandles.hLightSpecular, last.specular, strongestSpecular);
+        applyVector(m_CommonHandles.hLightDirection, last.direction, strongestDirection);
     }
 
     if (m_CommonHandles.hDepthBuffer)
-        m_pD3DEffect->SetTexture(m_CommonHandles.hDepthBuffer, g_pDeviceState->MainSceneState.DepthBuffer);
+    {
+        IDirect3DBaseTexture9* pDepthBuffer = g_pDeviceState->MainSceneState.DepthBuffer;
+        if (bForce || pDepthBuffer != last.pDepthBuffer)
+        {
+            last.pDepthBuffer = pDepthBuffer;
+            m_pD3DEffect->SetTexture(m_CommonHandles.hDepthBuffer, pDepthBuffer);
+        }
+    }
 
-    if (m_CommonHandles.hViewMainScene)
-        m_pD3DEffect->SetMatrix(m_CommonHandles.hViewMainScene, (D3DXMATRIX*)&g_pDeviceState->MainSceneState.TransformState.VIEW);
+    auto applyMatrix = [&](D3DXHANDLE hHandle, D3DMATRIX& lastValue, const D3DMATRIX& value)
+    {
+        if (!hHandle || (!bForce && memcmp(&lastValue, &value, sizeof(value)) == 0))
+            return;
+        lastValue = value;
+        m_pD3DEffect->SetMatrix(hHandle, static_cast<const D3DXMATRIX*>(&value));
+    };
+    applyMatrix(m_CommonHandles.hViewMainScene, last.matMainView, g_pDeviceState->MainSceneState.TransformState.VIEW);
+    applyMatrix(m_CommonHandles.hWorldMainScene, last.matMainWorld, g_pDeviceState->MainSceneState.TransformState.WORLD);
+    applyMatrix(m_CommonHandles.hProjectionMainScene, last.matMainProjection, g_pDeviceState->MainSceneState.TransformState.PROJECTION);
 
-    if (m_CommonHandles.hWorldMainScene)
-        m_pD3DEffect->SetMatrix(m_CommonHandles.hWorldMainScene, (D3DXMATRIX*)&g_pDeviceState->MainSceneState.TransformState.WORLD);
-
-    if (m_CommonHandles.hProjectionMainScene)
-        m_pD3DEffect->SetMatrix(m_CommonHandles.hProjectionMainScene, (D3DXMATRIX*)&g_pDeviceState->MainSceneState.TransformState.PROJECTION);
-
-    SAFE_RELEASE(pDevice);
+    last.bValid = true;
     return true;
 };
+
+////////////////////////////////////////////////////////////////
+//
+// CEffectParameters::InvalidateAppliedValues
+//
+// Forget which values were already sent to the effect
+//
+////////////////////////////////////////////////////////////////
+void CEffectParameters::InvalidateAppliedValues()
+{
+    m_AppliedCommon.bValid = false;
+    m_uiAppliedInstanceId = 0;
+    for (std::vector<SStateVar>* pList :
+         {&m_renderStateVarList, &m_stageStateVarList, &m_samplerStateVarList, &m_materialStateVarList, &m_transformStateVarList, &m_textureStateVarList,
+          &m_lightStateVarList, &m_lightEnableStateVarList, &m_deviceCapsVarList, &m_vertexDeclStateVarList})
+        for (SStateVar& var : *pList)
+            var.bApplied = false;
+}
 
 void BOUNDS_CHECK(const void* ptr, int ptrsize, const void* bufstart, int bufsize)
 {
@@ -695,9 +741,11 @@ bool CEffectParameters::ApplyMappedHandles()
     //
     // RenderState
     //
-    for (const SStateVar& var : m_renderStateVarList)
+    for (SStateVar& var : m_renderStateVarList)
     {
         const DWORD* pdwValue = &g_pDeviceState->RenderState.Raw[var.iRegister];
+        if (!var.NeedsApply(pdwValue, sizeof(*pdwValue)))
+            continue;
         if (var.iType == RegMap::Int2Int)
         {
             m_pD3DEffect->SetInt(var.hHandle, *pdwValue);
@@ -721,9 +769,11 @@ bool CEffectParameters::ApplyMappedHandles()
     //
     // StageState
     //
-    for (const SStateVar& var : m_stageStateVarList)
+    for (SStateVar& var : m_stageStateVarList)
     {
         const DWORD* pdwValue = &g_pDeviceState->StageState[var.iStage].Raw[var.iRegister];
+        if (!var.NeedsApply(pdwValue, sizeof(*pdwValue)))
+            continue;
         if (var.iType == RegMap::Int2Int)
         {
             m_pD3DEffect->SetInt(var.hHandle, *pdwValue);
@@ -738,9 +788,11 @@ bool CEffectParameters::ApplyMappedHandles()
     //
     // SamplerState
     //
-    for (const SStateVar& var : m_samplerStateVarList)
+    for (SStateVar& var : m_samplerStateVarList)
     {
         const DWORD* pdwValue = &g_pDeviceState->SamplerState[var.iStage].Raw[var.iRegister];
+        if (!var.NeedsApply(pdwValue, sizeof(*pdwValue)))
+            continue;
         if (var.iType == RegMap::Int2Int)
         {
             m_pD3DEffect->SetIntArray(var.hHandle, (const INT*)pdwValue, 1);
@@ -760,9 +812,11 @@ bool CEffectParameters::ApplyMappedHandles()
     //
     // Material
     //
-    for (const SStateVar& var : m_materialStateVarList)
+    for (SStateVar& var : m_materialStateVarList)
     {
         const float* pfValue = &((const float*)&g_pDeviceState->Material)[var.iRegister];
+        if (!var.NeedsApply(pfValue, sizeof(float) * var.iSize))
+            continue;
         if (var.iType == RegMap::Color2Color)
         {
             assert(var.iSize == 4);
@@ -783,9 +837,11 @@ bool CEffectParameters::ApplyMappedHandles()
     //
     // TransformState
     //
-    for (const SStateVar& var : m_transformStateVarList)
+    for (SStateVar& var : m_transformStateVarList)
     {
         const D3DXMATRIX* pMatrix = &((const D3DXMATRIX*)&g_pDeviceState->TransformState)[var.iRegister / 16];
+        if (!var.NeedsApply(pMatrix, sizeof(*pMatrix)))
+            continue;
         if (var.iType == RegMap::Matrix2Matrix)
         {
             m_pD3DEffect->SetMatrix(var.hHandle, pMatrix);
@@ -800,13 +856,15 @@ bool CEffectParameters::ApplyMappedHandles()
     //
     // TextureState
     //
-    for (const SStateVar& var : m_textureStateVarList)
+    for (SStateVar& var : m_textureStateVarList)
     {
         assert(var.iRegister == 0);
         IDirect3DBaseTexture9* const* ppTexture = &g_pDeviceState->TextureState[var.iStage].Texture;
         if (var.iType == RegMap::Texture2Texture)
         {
-            m_pD3DEffect->SetTexture(var.hHandle, CDirect3DEvents9::GetRealTexture(*ppTexture));
+            IDirect3DBaseTexture9* pTexture = CDirect3DEvents9::GetRealTexture(*ppTexture);
+            if (var.NeedsApply(&pTexture, sizeof(pTexture)))
+                m_pD3DEffect->SetTexture(var.hHandle, pTexture);
         }
         else
             assert(0);
@@ -818,9 +876,11 @@ bool CEffectParameters::ApplyMappedHandles()
     //
     // Lights
     //
-    for (const SStateVar& var : m_lightStateVarList)
+    for (SStateVar& var : m_lightStateVarList)
     {
         const float* pfValue = &((const float*)&g_pDeviceState->Lights[var.iStage])[var.iRegister];
+        if (!var.NeedsApply(pfValue, sizeof(float) * var.iSize))
+            continue;
         if (var.iType == RegMap::Int2Int)
         {
             assert(var.iSize == 1);
@@ -851,10 +911,12 @@ bool CEffectParameters::ApplyMappedHandles()
     //
     // LightEnableState
     //
-    for (const SStateVar& var : m_lightEnableStateVarList)
+    for (SStateVar& var : m_lightEnableStateVarList)
     {
         assert(var.iRegister == 0);
         const DWORD* pdwValue = &g_pDeviceState->LightEnableState[var.iStage].Enable;
+        if (!var.NeedsApply(pdwValue, sizeof(*pdwValue)))
+            continue;
         if (var.iType == RegMap::Int2Int)
         {
             m_pD3DEffect->SetInt(var.hHandle, *pdwValue);
@@ -869,9 +931,11 @@ bool CEffectParameters::ApplyMappedHandles()
     //
     // DeviceCaps
     //
-    for (const SStateVar& var : m_deviceCapsVarList)
+    for (SStateVar& var : m_deviceCapsVarList)
     {
         const DWORD* pdwValue = &((const DWORD*)&g_pDeviceState->DeviceCaps)[var.iRegister];
+        if (!var.NeedsApply(pdwValue, sizeof(*pdwValue)))
+            continue;
         if (var.iType == RegMap::Int2Int)
         {
             assert(var.iSize == 1);
@@ -892,9 +956,11 @@ bool CEffectParameters::ApplyMappedHandles()
     //
     // VertexDeclState
     //
-    for (const SStateVar& var : m_vertexDeclStateVarList)
+    for (SStateVar& var : m_vertexDeclStateVarList)
     {
         const DWORD* pdwValue = &((const DWORD*)&g_pDeviceState->VertexDeclState)[var.iRegister];
+        if (!var.NeedsApply(pdwValue, sizeof(*pdwValue)))
+            continue;
         if (var.iType == RegMap::Int2Int)
         {
             assert(var.iSize == 1);
@@ -922,6 +988,9 @@ void CEffectParameters::NotifyModifiedParameter(D3DXHANDLE hParameter)
     {
         MapInsert(m_ModifiedParametersList, hParameter);
         m_uiModifiedParametersRevision++;
+        for (uint i = 0; i < sizeof(m_CommonHandles) / sizeof(D3DXHANDLE); i++)
+            if (reinterpret_cast<const D3DXHANDLE*>(&m_CommonHandles)[i] == hParameter)
+                m_bCommonHandlesOverridden = true;
     }
 }
 

@@ -109,6 +109,7 @@ public:
     bool               IsWaitingForInitialDownloads();
     int                GetDownloadPriorityGroup() { return m_iDownloadPriorityGroup; }
     void               SetDownloadPriorityGroup(int iDownloadPriorityGroup) { m_iDownloadPriorityGroup = iDownloadPriorityGroup; }
+    void               SetStartGeneration(unsigned int uiStartGeneration) { m_uiStartGeneration = uiStartGeneration; }
 
 private:
     unsigned short       m_usNetID;
@@ -134,6 +135,7 @@ private:
     CMtaVersion          m_strMinClientReq;
     bool                 m_bOOPEnabled;
     int                  m_iDownloadPriorityGroup;
+    unsigned int         m_uiStartGeneration = 0;
 
     // To control cursor show/hide
     static int m_iShowingCursor;

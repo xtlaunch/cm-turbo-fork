@@ -320,10 +320,19 @@ struct SReportLine
 };
 CDuplicateLineFilter<SReportLine> ms_ReportLineFilter;
 
+#ifndef CML_REG_ROOT
+    #define CML_REG_ROOT HKEY_LOCAL_MACHINE
+#endif
+
 #ifdef MTA_CLIENT
 
+#ifdef CML_LOCAL_FORK
+    #define PRODUCT_REGISTRY_PATH   "Software\\CM Turbo"
+    #define PRODUCT_COMMON_DATA_DIR "CM Turbo"
+#else
     #define PRODUCT_REGISTRY_PATH   "Software\\Multi Theft Auto: San Andreas All"  // HKLM
     #define PRODUCT_COMMON_DATA_DIR "MTA San Andreas All"                          // C:\ProgramData
+#endif
     #define TROUBLE_URL1            "https://help.multitheftauto.com/sa/trouble/?v=_VERSION_&id=_ID_&tr=_TROUBLE_"
 
     //
@@ -438,7 +447,7 @@ static SString ReadInstallRootRegistryValueView(REGSAM viewFlag)
     const WString wstrValue = FromUTF8("Last Run Location");
 
     HKEY hkTemp = NULL;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, wstrSubKey, 0, KEY_READ | viewFlag, &hkTemp) != ERROR_SUCCESS || !hkTemp)
+    if (RegOpenKeyExW(CML_REG_ROOT, wstrSubKey, 0, KEY_READ | viewFlag, &hkTemp) != ERROR_SUCCESS || !hkTemp)
         return "";
 
     DWORD dwType = REG_SZ;
@@ -1136,39 +1145,39 @@ static SString MakeVersionRegistryPath(const SString& strVersion, const SString&
 // Get/set registry values for the current version
 void SharedUtil::SetRegistryValue(const SString& strPath, const SString& strName, const SString& strValue, bool bFlush)
 {
-    WriteRegistryStringValue(HKEY_LOCAL_MACHINE, MakeVersionRegistryPath(GetMajorVersionString(), strPath), strName, strValue, bFlush);
+    WriteRegistryStringValue(CML_REG_ROOT, MakeVersionRegistryPath(GetMajorVersionString(), strPath), strName, strValue, bFlush);
 }
 
 SString SharedUtil::GetRegistryValue(const SString& strPath, const SString& strName, int* iResult /*= nullptr*/)
 {
-    return ReadRegistryStringValue(HKEY_LOCAL_MACHINE, MakeVersionRegistryPath(GetMajorVersionString(), strPath), strName, iResult);
+    return ReadRegistryStringValue(CML_REG_ROOT, MakeVersionRegistryPath(GetMajorVersionString(), strPath), strName, iResult);
 }
 
 bool SharedUtil::RemoveRegistryKey(const SString& strPath)
 {
-    return DeleteRegistryKey(HKEY_LOCAL_MACHINE, MakeVersionRegistryPath(GetMajorVersionString(), strPath));
+    return DeleteRegistryKey(CML_REG_ROOT, MakeVersionRegistryPath(GetMajorVersionString(), strPath));
 }
 
 // Get/set registry values for a version
 void SharedUtil::SetVersionRegistryValue(const SString& strVersion, const SString& strPath, const SString& strName, const SString& strValue)
 {
-    WriteRegistryStringValue(HKEY_LOCAL_MACHINE, MakeVersionRegistryPath(strVersion, strPath), strName, strValue);
+    WriteRegistryStringValue(CML_REG_ROOT, MakeVersionRegistryPath(strVersion, strPath), strName, strValue);
 }
 
 SString SharedUtil::GetVersionRegistryValue(const SString& strVersion, const SString& strPath, const SString& strName, int* iResult /*= nullptr*/)
 {
-    return ReadRegistryStringValue(HKEY_LOCAL_MACHINE, MakeVersionRegistryPath(strVersion, strPath), strName, iResult);
+    return ReadRegistryStringValue(CML_REG_ROOT, MakeVersionRegistryPath(strVersion, strPath), strName, iResult);
 }
 
 // Get/set registry values for all versions (common)
 void SharedUtil::SetCommonRegistryValue(const SString& strPath, const SString& strName, const SString& strValue)
 {
-    WriteRegistryStringValue(HKEY_LOCAL_MACHINE, MakeVersionRegistryPath("Common", strPath), strName, strValue);
+    WriteRegistryStringValue(CML_REG_ROOT, MakeVersionRegistryPath("Common", strPath), strName, strValue);
 }
 
 SString SharedUtil::GetCommonRegistryValue(const SString& strPath, const SString& strName, int* iResult /*= nullptr*/)
 {
-    return ReadRegistryStringValue(HKEY_LOCAL_MACHINE, MakeVersionRegistryPath("Common", strPath), strName, iResult);
+    return ReadRegistryStringValue(CML_REG_ROOT, MakeVersionRegistryPath("Common", strPath), strName, iResult);
 }
 
 //
@@ -1692,6 +1701,11 @@ bool SharedUtil::ProcessPendingBrowseToSolution()
 
     SString strTitle;
     strTitle.Format("MTA: San Andreas %s   (CTRL+C to copy)", strErrorCode.c_str());
+#ifdef CML_LOCAL_FORK
+    if (!strMessageBoxMessage.empty())
+        MessageBoxUTF8(NULL, strMessageBoxMessage, strTitle, MB_OK | MB_TOPMOST | (iFlags & ICON_MASK_VALUE));
+    return (iFlags & SHOW_MESSAGE_ONLY) != 0;
+#endif
     // Show message if set, ask question if required, and then launch URL
     if (iFlags & ASK_GO_ONLINE)
     {

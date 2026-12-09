@@ -322,6 +322,10 @@ public:
 
     bool SetBuildingPoolSize(size_t size);
 
+    float        SetFarDrawDistance(bool bEnabled) override { return CModelInfoSA::StaticSetFarDrawDistance(bEnabled); }
+    void         SetVehicleMaterialMerge(bool bEnabled) override;
+    unsigned int GetVehicleMaterialMergeCount() override;
+
 private:
     std::unique_ptr<CPools>           m_Pools;
     CPlayerInfo*                      m_pPlayerInfo;

@@ -20,6 +20,7 @@ CResourceManager::CResourceManager()
 
 CResourceManager::~CResourceManager()
 {
+    CChecksum::SaveJoinChecksumCache(true);
     CChecksum::ClearChecksumCache();
 
     while (!m_resources.empty())
@@ -274,10 +275,17 @@ void CResourceManager::ValidateResourceFile(const SString& strInFilename, const 
         else
         {
             CChecksum checksum;
+            bool      bUnreadable = false;
             if (buffer)
                 checksum = CChecksum::GenerateChecksumFromBuffer(buffer, bufferSize);
             else
-                checksum = CChecksum::GenerateChecksumFromFileUnsafe(strInFilename);
+            {
+                auto result = CChecksum::GenerateChecksumFromFile(strInFilename);
+                if (const CChecksum* pChecksum = std::get_if<CChecksum>(&result))
+                    checksum = *pChecksum;
+                else
+                    bUnreadable = true;
+            }
             if (checksum != pResourceFile->GetServerChecksum())
             {
                 char szMd5[33];
@@ -290,7 +298,7 @@ void CResourceManager::ValidateResourceFile(const SString& strInFilename, const 
                                      szMd5);
                 if (pResourceFile->IsDownloaded())
                 {
-                    strMessage = "Resource file unexpected change: " + strMessage;
+                    strMessage = (bUnreadable ? "Resource file could not be read: " : "Resource file unexpected change: ") + strMessage;
                     g_pClientGame->TellServerSomethingImportant(1007, strMessage);
                     g_pClientGame->GetScriptDebugging()->LogWarning(NULL, strMessage);
                 }

@@ -13,6 +13,7 @@
 #include "CInstallManager.h"
 #include "MainFunctions.h"
 #include "Dialogs.h"
+#include "CmlStartTimer.h"
 #include "Utils.h"
 #include "SharedUtil.Win32Utf8FileHooks.hpp"
 
@@ -221,6 +222,7 @@ MTAEXPORT int DoWinMain(HINSTANCE hLauncherInstance, MAYBE_UNUSED HINSTANCE hPre
         return static_cast<int>(ERROR_NULL_INSTANCE);
     }
 
+    CmlStartT0();
     char safeCmdLine[MAX_CMD_LINE_LENGTH] = {0};
     SafeCopyCommandLine(lpCmdLine, safeCmdLine, sizeof(safeCmdLine));
 
@@ -260,17 +262,22 @@ MTAEXPORT int DoWinMain(HINSTANCE hLauncherInstance, MAYBE_UNUSED HINSTANCE hPre
     // Other init stuff
     ClearPendingBrowseToSolution();
 
+    CmlStartMark("loader init");
     // Find GTA path to use
     ValidateGTAPath();
+    CmlStartMark("sciezka GTA");
 
     // Continue any update procedure
     SString strCmdLine = ContinueUpdateProcedure(pInstallManager);
+    CmlStartMark("procedura aktualizacji");
 
     // Ensure localization is started
     InitLocalization(true);
+    CmlStartMark("lokalizacja loadera");
 
     // Setup/test various counters and flags for monitoring problems
     PreLaunchWatchDogs();
+    CmlStartMark("watchdogi");
 
     // Stuff
     HandleCustomStartMessage();
@@ -280,21 +287,27 @@ MTAEXPORT int DoWinMain(HINSTANCE hLauncherInstance, MAYBE_UNUSED HINSTANCE hPre
 #endif
 
     CycleEventLog();
+    CmlStartMark("log zdarzen");
     BsodDetectionPreLaunch();
+    CmlStartMark("wykrywanie BSOD");
     MaybeShowCopySettingsDialog();
 
+    CmlStartMark("przed sprawdzeniem procesow");
     // Make sure GTA is not running
     HandleIfGTAIsAlreadyRunning();
 
     // Maybe warn user if no anti-virus running
     CheckAntiVirusStatus();
+    CmlStartMark("antywirus sprawdzony");
 
     // Ensure logo is showing
     ShowSplash(hInstanceToUse);
 
     // Check MTA files look good
     CheckDataFiles();
+    CmlStartMark("pliki danych sprawdzone");
     CheckLibVersions();
+    CmlStartMark("wersje bibliotek sprawdzone");
 
     // Go for launch
     // Initialize return code with safe default

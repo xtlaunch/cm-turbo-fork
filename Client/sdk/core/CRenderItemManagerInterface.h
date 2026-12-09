@@ -199,7 +199,8 @@ public:
 //
 struct SShaderValue
 {
-    char cType, cCount;
+    char                          cType, cCount;
+    struct IDirect3DBaseTexture9* pAppliedTexture;
     union
     {
         CTextureItem* pTextureItem;
@@ -424,7 +425,9 @@ class CShaderInstance : public CMaterialItem
     bool          CmpFloatsValue(D3DXHANDLE hHandle, const float* pfValues, uint uiCount);
     SShaderValue* GetParam(D3DXHANDLE hHandle);
     void          ApplyShaderParameters();
+    void          MarkValuesChanged();
 
+    uint                               m_uiInstanceId;
     CEffectWrap*                       m_pEffectWrap;
     uint                               m_uiTessellationX;
     uint                               m_uiTessellationY;
@@ -571,6 +574,12 @@ class CWebBrowserItem : public CTextureItem
     void         CreateUnderlyingData();
     void         ReleaseUnderlyingData();
     virtual void Resize(const CVector2D& size);
+    virtual bool SetShared(bool bShared);
 
     IDirect3DSurface9* m_pD3DRenderTargetSurface;
+    bool               m_bShared;
+    bool               m_bDeviceLost;
+    uint               m_uiGeneration;
+    void (*m_pfnDeviceLost)(void*);
+    void* m_pDeviceLostArg;
 };

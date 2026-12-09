@@ -79,6 +79,13 @@ class CSettings
 
 public:
     CSettings();
+
+    void  ResetGTAVolume();
+    float CmlGetRadioVolume() const { return m_fRadioVolume; }
+    float CmlGetSFXVolume() const { return m_fSFXVolume; }
+    void  CmlSetRadioVolume(float fVolume) { SetRadioVolume(fVolume); }
+    void  CmlSetSFXVolume(float fVolume) { SetSFXVolume(fVolume); }
+    int   CmlGetMaxAnisotropic() const { return m_iMaxAnisotropic; }
     ~CSettings();
 
     void CreateGUI();
@@ -467,7 +474,6 @@ private:
     int    GetMilliseconds(CGUIEdit* pEdit);
     void   SetMilliseconds(CGUIEdit* pEdit, int milliseconds);
 
-    void ResetGTAVolume();
     void SetRadioVolume(float fVolume);
     void SetSFXVolume(float fVolume);
     void RefreshBorderlessDisplayCalibration();

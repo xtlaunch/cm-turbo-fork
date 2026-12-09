@@ -11,10 +11,28 @@
 
 #include "StdInc.h"
 #include "net/Packets.h"
+#include "CCmlMenuWeb.h"
+#include "CCmlAccount.h"
 using namespace std;
+
+static const unsigned long CML_JOIN_WAIT_MAX = 6000;
 
 static CConnectManager* g_pConnectManager = NULL;
 extern CCore*           g_pCore;
+
+static void CmlJoinRefused(bool bNoSession)
+{
+    CCore::GetSingleton().ShowMessageBox("Konto CM Launchera",
+                                         bNoSession ? "Ten serwer wpuszcza graczy CM Turbo tylko z kontem CM Launchera. Zaloguj si\xC4\x99 w launcherze i spr\xC3\xB3"
+                                                      "buj ponownie."
+                                                    : "Nie uda\xC5\x82o si\xC4\x99 pobra\xC4\x87 biletu wej\xC5\x9B"
+                                                      "cia z CM Launchera. Sprawd\xC5\xBA po\xC5\x82\xC4\x85"
+                                                      "czenie i spr\xC3\xB3"
+                                                      "buj ponownie.",
+                                         MB_BUTTON_OK | MB_ICON_ERROR);
+    if (g_pConnectManager)
+        g_pConnectManager->Abort();
+}
 
 CConnectManager::CConnectManager()
 {
@@ -96,6 +114,9 @@ bool CConnectManager::Connect(const char* szHost, unsigned short usPort, const c
 
     // Reset the network
     pNet->Reset();
+    m_bJoinWait = false;
+    m_bIsConnecting = false;
+    CCmlAccount::CancelJoin();
     assert(pNet->GetServerBitStreamVersion() == 0);
 
     // Save input
@@ -127,7 +148,7 @@ bool CConnectManager::Connect(const char* szHost, unsigned short usPort, const c
 
     // Try to start a network to connect
     SString strAddress = inet_ntoa(m_Address);
-    if (m_usPort && !pNet->StartNetwork(strAddress, m_usPort, CVARS_GET_VALUE<bool>("packet_tag")))
+    if (m_usPort && !pNet->StartNetwork(strAddress, m_usPort, false))
     {
         SString strBuffer(_("Connecting to %s at port %u failed!"), m_strHost.c_str(), m_usPort);
         CCore::GetSingleton().ShowMessageBox(_("Error") + _E("CC22"), strBuffer, MB_BUTTON_OK | MB_ICON_ERROR);  // Failed to connect
@@ -136,6 +157,8 @@ bool CConnectManager::Connect(const char* szHost, unsigned short usPort, const c
 
     m_bIsConnecting = true;
     m_tConnectStarted = time(NULL);
+    SetEnvironmentVariableA("CML_J0", SString("%lu", GetTickCount32()));
+    WriteDebugEvent(SString("Czas wejscia: start %s:%u 0 ms", m_strHost.c_str(), m_usPort));
     m_bHasTriedSecondConnect = false;
 
     // Load server password
@@ -214,6 +237,8 @@ bool CConnectManager::Abort()
     pNet->Reset();
 
     // Reset our variables
+    m_bJoinWait = false;
+    CCmlAccount::CancelJoin();
     m_strHost = "";
     m_strNick = "";
     m_strPassword = "";
@@ -247,11 +272,9 @@ void CConnectManager::DoPulse()
                 // Is different version?
                 if (m_pServerItem->bScanned && m_pServerItem->strVersion != MTA_DM_ASE_VERSION)
                 {
-                    // Version mis-match. See about launching compatible .exe
-                    GetVersionUpdater()->InitiateSidegradeLaunch(m_pServerItem->strVersion, m_strHost.c_str(), m_usPort, m_strNick.c_str(),
-                                                                 m_strPassword.c_str());
-                    Abort();
-                    return;
+                    CCore::GetSingleton().GetConsole()->Print(
+                        SString("Serwer ma wersj\xC4\x99 MTA %s, a CM Turbo %s.",
+                                *m_pServerItem->strVersion, MTA_DM_ASE_VERSION).c_str());
                 }
             }
         }
@@ -263,7 +286,7 @@ void CConnectManager::DoPulse()
         {
             m_bHasTriedSecondConnect = true;
             SString strAddress = inet_ntoa(m_Address);
-            g_pCore->GetNetwork()->StartNetwork(strAddress, m_usPort, CVARS_GET_VALUE<bool>("packet_tag"));
+            g_pCore->GetNetwork()->StartNetwork(strAddress, m_usPort, false);
         }
 
         // Time to timeout the connection?
@@ -342,6 +365,18 @@ void CConnectManager::DoPulse()
 
         // Pulse the network interface
         CCore::GetSingleton().GetNetwork()->DoPulse();
+
+        if (m_bIsConnecting && m_bJoinWait && CCore::GetSingleton().GetNetwork()->GetConnectionError() == 0)
+        {
+            m_tConnectStarted = time(NULL);
+            if (!CCmlAccount::JoinPending() || GetTickCount32() - m_ulJoinWait >= CML_JOIN_WAIT_MAX)
+            {
+                if (CCmlAccount::JoinTicket().empty())
+                    CmlJoinRefused(false);
+                else
+                    EnterMod();
+            }
+        }
     }
     else if (m_bReconnect)
     {
@@ -377,46 +412,28 @@ bool CConnectManager::StaticProcessPacket(unsigned char ucPacketID, NetBitStream
 
             if (strModName == "deathmatch")
             {
-                // Populate the arguments to pass it (-c host port nick)
-                SString strArguments("%s %s", g_pConnectManager->m_strNick.c_str(), g_pConnectManager->m_strPassword.c_str());
+                if (g_pConnectManager->m_bJoinWait)
+                    return true;
 
-                // Hide the messagebox we're currently showing
-                CCore::GetSingleton().RemoveMessageBox();
+                unsigned char ucAccounts = 0;
+                if (BitStream.GetNumberOfUnreadBits() >= 8)
+                    BitStream.Read(ucAccounts);
 
-                // Save the connection details into the config
-                if (g_pConnectManager->m_bSave)
+                const SString strServer("%s:%u", inet_ntoa(g_pConnectManager->m_Address), g_pConnectManager->m_usPort);
+                if (ucAccounts > 0 && !CCmlAccount::PrepareJoin(strServer))
                 {
-                    CVARS_SET("host", g_pConnectManager->m_strHost);
-                    CVARS_SET("port", g_pConnectManager->m_usPort);
-                    CVARS_SET("password", g_pConnectManager->m_strPassword);
+                    CmlJoinRefused(true);
+                    return true;
                 }
-
-                SetApplicationSettingInt("last-server-ip", g_pConnectManager->m_Address.s_addr);
-                SetApplicationSettingInt("last-server-port", g_pConnectManager->m_usPort);
-                SetApplicationSettingInt("last-server-time", _time32(NULL));
-
-                // Kevuwk: Forced the config to save here so that the IP/Port isn't lost on crash
-                CCore::GetSingleton().SaveConfig();
-
-                // Reset our variables
-                g_pConnectManager->m_strNick = "";
-                g_pConnectManager->m_strHost = "";
-                g_pConnectManager->m_strPassword = "";
-
-                g_pConnectManager->m_Address.s_addr = 0;
-                g_pConnectManager->m_usPort = 0;
-                g_pConnectManager->m_bIsConnecting = false;
-                g_pConnectManager->m_bIsDetectingVersion = false;
-                g_pConnectManager->m_tConnectStarted = 0;
-
-                // Load the mod
-                if (!CModManager::GetSingleton().Load(strArguments))
+                if (ucAccounts > 0)
                 {
-                    // Failed loading the mod
-                    strArguments.Format(_("No such mod installed (%s)"), strModName.c_str());
-                    CCore::GetSingleton().ShowMessageBox(_("Error") + _E("CC31"), strArguments, MB_BUTTON_OK | MB_ICON_ERROR);  // Mod loading failed
-                    g_pConnectManager->Abort();
+                    g_pConnectManager->m_bJoinWait = true;
+                    g_pConnectManager->m_ulJoinWait = GetTickCount32();
+                    g_pConnectManager->m_tConnectStarted = time(NULL);
+                    g_pConnectManager->m_bHasTriedSecondConnect = true;
+                    return true;
                 }
+                g_pConnectManager->EnterMod();
             }
             else
             {
@@ -440,6 +457,53 @@ bool CConnectManager::StaticProcessPacket(unsigned char ucPacketID, NetBitStream
     }
 
     return false;
+}
+
+void CConnectManager::EnterMod()
+{
+    // Populate the arguments to pass it (-c host port nick)
+    SString strArguments("%s %s", m_strNick.c_str(), m_strPassword.c_str());
+
+    // Hide the messagebox we're currently showing
+    CCore::GetSingleton().RemoveMessageBox();
+
+    // Save the connection details into the config
+    if (m_bSave)
+    {
+        CVARS_SET("host", m_strHost);
+        CVARS_SET("port", m_usPort);
+        CVARS_SET("password", m_strPassword);
+    }
+
+    SetApplicationSettingInt("last-server-ip", m_Address.s_addr);
+    SetApplicationSettingInt("last-server-port", m_usPort);
+    SetApplicationSettingInt("last-server-time", _time32(NULL));
+
+    // Kevuwk: Forced the config to save here so that the IP/Port isn't lost on crash
+    CCore::GetSingleton().SaveConfig();
+
+    // Reset our variables
+    m_bJoinWait = false;
+    m_strNick = "";
+    m_strHost = "";
+    m_strPassword = "";
+
+    m_Address.s_addr = 0;
+    m_usPort = 0;
+    m_bIsConnecting = false;
+    m_bIsDetectingVersion = false;
+    m_tConnectStarted = 0;
+
+    // Load the mod
+    if (!CModManager::GetSingleton().Load(strArguments))
+    {
+        // Failed loading the mod
+        strArguments = CModManager::GetSingleton().GetLoadError();
+        if (strArguments.empty())
+            strArguments.Format(_("No such mod installed (%s)"), "deathmatch");
+        CCore::GetSingleton().ShowMessageBox(_("Error") + _E("CC31"), strArguments, MB_BUTTON_OK | MB_ICON_ERROR);  // Mod loading failed
+        Abort();
+    }
 }
 
 bool CConnectManager::CheckNickProvided(const char* szNick)

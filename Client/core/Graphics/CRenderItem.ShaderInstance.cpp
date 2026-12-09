@@ -20,6 +20,7 @@
 void CShaderInstance::PostConstruct(CRenderItemManager* pManager, CShaderItem* pShaderItem)
 {
     Super::PostConstruct(pManager);
+    MarkValuesChanged();
     m_uiTessellationX = 1;
     m_uiTessellationY = 1;
     // Initial creation of d3d data
@@ -148,6 +149,7 @@ void CShaderInstance::SetTextureValue(D3DXHANDLE hHandle, CTextureItem* pTexture
         SAFE_RELEASE(pParam->pTextureItem)
 
     // Set as texture
+    MarkValuesChanged();
     pParam->cType = 't';
     pParam->pTextureItem = pTextureItem;
     if (pParam->pTextureItem)
@@ -165,6 +167,7 @@ void CShaderInstance::SetBoolValue(D3DXHANDLE hHandle, bool bValue)
 {
     SShaderValue* pParam = GetParam(hHandle);
     // Set as bool
+    MarkValuesChanged();
     pParam->cType = 'b';
     pParam->bValue = bValue;
 }
@@ -180,6 +183,7 @@ void CShaderInstance::SetFloatsValue(D3DXHANDLE hHandle, const float* pfValues, 
 {
     SShaderValue* pParam = GetParam(hHandle);
     // Set as float
+    MarkValuesChanged();
     const uint uiMaxCount = static_cast<uint>(NUMELMS(pParam->floatList));
     uiCount = std::min(uiCount, uiMaxCount);
     pParam->cType = 'f';
@@ -244,8 +248,24 @@ SShaderValue* CShaderInstance::GetParam(D3DXHANDLE hHandle)
         MapSet(m_currentSetValues, hHandle, SShaderValue());
         pParam = MapFind(m_currentSetValues, hHandle);
         pParam->cType = 0;
+        MarkValuesChanged();
     }
     return pParam;
+}
+
+////////////////////////////////////////////////////////////////
+//
+// CShaderInstance::MarkValuesChanged
+//
+//
+//
+////////////////////////////////////////////////////////////////
+void CShaderInstance::MarkValuesChanged()
+{
+    static uint uiNextId = 0;
+    if (++uiNextId == 0)
+        ++uiNextId;
+    m_uiInstanceId = uiNextId;
 }
 
 ////////////////////////////////////////////////////////////////
@@ -258,8 +278,11 @@ SShaderValue* CShaderInstance::GetParam(D3DXHANDLE hHandle)
 void CShaderInstance::ApplyShaderParameters()
 {
     // Update list of values that will require the default setting
+    bool bSameValues = m_pEffectWrap->m_pEffectTemplate->m_uiAppliedInstanceId == m_uiInstanceId;
+    m_pEffectWrap->m_pEffectTemplate->m_uiAppliedInstanceId = m_uiInstanceId;
     if (m_pEffectWrap->m_pEffectTemplate->m_uiModifiedParametersRevision != m_uiModifiedParametersRevision)
     {
+        bSameValues = false;
         m_uiModifiedParametersRevision = m_pEffectWrap->m_pEffectTemplate->m_uiModifiedParametersRevision;
         m_requiredDefaultValuesList.clear();
         const std::set<D3DXHANDLE>& modifiedParametersList = m_pEffectWrap->m_pEffectTemplate->GetModifiedParameters();
@@ -277,10 +300,18 @@ void CShaderInstance::ApplyShaderParameters()
     }
 
     // Apply default values
-    m_pEffectWrap->m_pEffectTemplate->RestoreParametersDefaultValue(m_requiredDefaultValuesList);
+    if (!bSameValues)
+        m_pEffectWrap->m_pEffectTemplate->RestoreParametersDefaultValue(m_requiredDefaultValuesList);
 
     // Apply custom values
     ID3DXEffect* pD3DEffect = m_pEffectWrap->m_pD3DEffect;
+    auto         applyTexture = [&](D3DXHANDLE hHandle, SShaderValue& value, IDirect3DBaseTexture9* pTexture)
+    {
+        if (bSameValues && value.pAppliedTexture == pTexture)
+            return;
+        pD3DEffect->SetTexture(hHandle, pTexture);
+        value.pAppliedTexture = pTexture;
+    };
     for (std::map<D3DXHANDLE, SShaderValue>::iterator iter = m_currentSetValues.begin(); iter != m_currentSetValues.end(); ++iter)
     {
         switch (iter->second.cType)
@@ -290,7 +321,7 @@ void CShaderInstance::ApplyShaderParameters()
                 CTextureItem* pTextureItem = iter->second.pTextureItem;
                 if (!pTextureItem)
                 {
-                    pD3DEffect->SetTexture(iter->first, nullptr);
+                    applyTexture(iter->first, iter->second, nullptr);
                     break;
                 }
 
@@ -298,7 +329,7 @@ void CShaderInstance::ApplyShaderParameters()
                 {
                     if (!pRenderTarget->TryEnsureValid())
                     {
-                        pD3DEffect->SetTexture(iter->first, nullptr);
+                        applyTexture(iter->first, iter->second, nullptr);
                         break;
                     }
                 }
@@ -306,27 +337,29 @@ void CShaderInstance::ApplyShaderParameters()
                 {
                     if (!pScreenSource->TryEnsureValid())
                     {
-                        pD3DEffect->SetTexture(iter->first, nullptr);
+                        applyTexture(iter->first, iter->second, nullptr);
                         break;
                     }
                 }
 
                 if (!pTextureItem->m_pD3DTexture)
                 {
-                    pD3DEffect->SetTexture(iter->first, nullptr);
+                    applyTexture(iter->first, iter->second, nullptr);
                     break;
                 }
 
-                pD3DEffect->SetTexture(iter->first, pTextureItem->m_pD3DTexture);
+                applyTexture(iter->first, iter->second, pTextureItem->m_pD3DTexture);
                 break;
             }
 
             case 'b':
-                pD3DEffect->SetBool(iter->first, iter->second.bValue);
+                if (!bSameValues)
+                    pD3DEffect->SetBool(iter->first, iter->second.bValue);
                 break;
 
             case 'f':
-                pD3DEffect->SetFloatArray(iter->first, iter->second.floatList, iter->second.cCount);
+                if (!bSameValues)
+                    pD3DEffect->SetFloatArray(iter->first, iter->second.floatList, iter->second.cCount);
                 break;
         }
     }

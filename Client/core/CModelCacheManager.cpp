@@ -12,6 +12,7 @@
 #include <game/CStreaming.h>
 #include <game/CModelInfo.h>
 #include <game/CSettings.h>
+#include <game/CWorld.h>
 #include "CModelCacheManager.h"
 
 namespace
@@ -25,6 +26,10 @@ namespace
         bool       bIsModelCachedHere;
         bool       bIsModelLoadedByGame;
     };
+
+    constexpr uint PED_STREAMING_FLOOR = 4u;
+    constexpr uint VEHICLE_STREAMING_FLOOR_EXTERIOR = 7u;
+    constexpr uint VEHICLE_STREAMING_FLOOR_INTERIOR = 4u;
 }            // namespace
 
 ///////////////////////////////////////////////////////////////
@@ -59,6 +64,7 @@ public:
     int  GetModelRefCount(ushort usModelId);
     void AddModelRefCount(ushort usModelId);
     void SubModelRefCount(ushort usModelId);
+    bool TryReleaseCachedModel(ushort usModelId, SModelCacheInfo& info, const char* contextTag, uint& uiNumModelsCachedHereOnly);
 
 protected:
     CGame*                            m_pGame{};
@@ -350,9 +356,9 @@ void CModelCacheManagerImpl::UpdateModelCaching(const std::map<ushort, float>& n
 
     uint uiNumModelsCachedHereOnly = 0;
 
-    std::map<uint, ushort> maybeUncacheUnneededList;
-    std::map<uint, ushort> maybeUncacheNeededList;
-    std::map<uint, ushort> maybeCacheList;
+    std::multimap<uint, ushort> maybeUncacheUnneededList;
+    std::multimap<uint, ushort> maybeUncacheNeededList;
+    std::multimap<uint, ushort> maybeCacheList;
 
     // Update active
     for (std::map<ushort, SModelCacheInfo>::iterator iter = currentCacheInfoMap.begin(); iter != currentCacheInfoMap.end(); ++iter)
@@ -379,9 +385,9 @@ void CModelCacheManagerImpl::UpdateModelCaching(const std::map<ushort, float>& n
                 // Update cached models that could be uncached
                 uint uiTicksSinceLastNeeded = (m_TickCountNow - info.lastNeeded).ToInt();
                 if (uiTicksSinceLastNeeded > 0)
-                    MapSet(maybeUncacheUnneededList, uiTicksSinceLastNeeded, usModelId);
+                    maybeUncacheUnneededList.emplace(uiTicksSinceLastNeeded, usModelId);
                 else
-                    MapSet(maybeUncacheNeededList, (int)info.fClosestDistSq, usModelId);
+                    maybeUncacheNeededList.emplace((int)info.fClosestDistSq, usModelId);
             }
             else
             {
@@ -389,38 +395,36 @@ void CModelCacheManagerImpl::UpdateModelCaching(const std::map<ushort, float>& n
                 {
                     // Update uncached models that could be cached
                     uint uiTicksSinceFirstNeeded = (m_TickCountNow - info.firstNeeded).ToInt();
-                    MapSet(maybeCacheList, uiTicksSinceFirstNeeded, usModelId);
+                    maybeCacheList.emplace(uiTicksSinceFirstNeeded, usModelId);
                 }
             }
         }
     }
 
-    // If at or above cache limit, try to uncache unneeded first
-    if (uiNumModelsCachedHereOnly >= uiMaxCachedAllowed && !maybeUncacheUnneededList.empty())
+    bool bReleasedModel = false;
+    auto AttemptReleaseFromList = [&](const std::multimap<uint, ushort>& candidateList, const char* contextTag) -> bool
     {
-        const ushort     usModelId = maybeUncacheUnneededList.rbegin()->second;
-        SModelCacheInfo* pInfo = MapFind(currentCacheInfoMap, usModelId);
-        assert(pInfo);
-        assert(pInfo->bIsModelCachedHere);
-        SubModelRefCount(usModelId);
-        pInfo->bIsModelCachedHere = false;
-        MapRemove(currentCacheInfoMap, usModelId);
-        OutputDebugLine(SString("[Cache] End caching model %d  (UncacheUnneeded)", usModelId));
-    }
-    else if (uiNumModelsCachedHereOnly > uiMaxCachedAllowed && !maybeUncacheNeededList.empty())
-    {
-        // Only uncache from the needed list if above limit
+        for (auto it = candidateList.rbegin(); it != candidateList.rend(); ++it)
+        {
+            const ushort modelId = it->second;
+            auto         cacheIt = currentCacheInfoMap.find(modelId);
+            if (cacheIt == currentCacheInfoMap.end())
+                continue;
 
-        // Uncache furthest away model
-        const ushort     usModelId = maybeUncacheNeededList.rbegin()->second;
-        SModelCacheInfo* pInfo = MapFind(currentCacheInfoMap, usModelId);
-        assert(pInfo);
-        assert(pInfo->bIsModelCachedHere);
-        SubModelRefCount(usModelId);
-        pInfo->bIsModelCachedHere = false;
-        MapRemove(currentCacheInfoMap, usModelId);
-        OutputDebugLine(SString("[Cache] End caching model %d  (UncacheNeeded)", usModelId));
-    }
+            SModelCacheInfo& candidateInfo = cacheIt->second;
+            assert(candidateInfo.bIsModelCachedHere);
+
+            if (TryReleaseCachedModel(modelId, candidateInfo, contextTag, uiNumModelsCachedHereOnly))
+                return true;
+        }
+        return false;
+    };
+
+    if (uiNumModelsCachedHereOnly >= uiMaxCachedAllowed && !maybeUncacheUnneededList.empty())
+        bReleasedModel = AttemptReleaseFromList(maybeUncacheUnneededList, "UncacheUnneeded");
+
+    if (!bReleasedModel && uiNumModelsCachedHereOnly > uiMaxCachedAllowed && !maybeUncacheNeededList.empty())
+        bReleasedModel = AttemptReleaseFromList(maybeUncacheNeededList, "UncacheNeeded");
 
     // Cache if room
     if (!maybeCacheList.empty() && uiNumModelsCachedHereOnly < uiMaxCachedAllowed)
@@ -525,4 +529,54 @@ void CModelCacheManagerImpl::OnRestreamModel(ushort usModelId)
             }
         }
     }
+}
+
+bool CModelCacheManagerImpl::TryReleaseCachedModel(ushort usModelId, SModelCacheInfo& info, const char* contextTag, uint& uiNumModelsCachedHereOnly)
+{
+    assert(info.bIsModelCachedHere);
+
+    CStreaming* pStreaming = m_pGame->GetStreaming();
+    if (!pStreaming)
+        return false;
+
+    CStreamingInfo* pStreamingInfo = pStreaming->GetStreamingInfo(usModelId);
+    if (!pStreamingInfo)
+        return false;
+
+    if (pStreamingInfo->flg & (STREAMING_FLAG_MISSION_REQUIRED | STREAMING_FLAG_GAME_REQUIRED))
+        return false;
+
+    if (GetModelRefCount(usModelId) > 1)
+        return false;
+
+    CModelInfo*          pModelInfo = m_pGame->GetModelInfo(usModelId, true);
+    const eModelInfoType modelType = pModelInfo ? pModelInfo->GetModelType() : eModelInfoType::UNKNOWN;
+
+    if (modelType == eModelInfoType::PED && pStreaming->IsModelInLoadedPedGroup(usModelId))
+    {
+        if (pStreaming->GetNumPedsLoaded() <= PED_STREAMING_FLOOR)
+            return false;
+    }
+
+    if (modelType == eModelInfoType::VEHICLE && pStreaming->IsModelInLoadedVehicleGroup(usModelId))
+    {
+        const uint vehicleCount = pStreaming->GetNumLoadedVehicles();
+        const bool bIsInterior = m_pGame->GetWorld() && m_pGame->GetWorld()->GetCurrentArea() != 0;
+        const uint minVehicleBudget = bIsInterior ? VEHICLE_STREAMING_FLOOR_INTERIOR : VEHICLE_STREAMING_FLOOR_EXTERIOR;
+        if (vehicleCount <= minVehicleBudget)
+            return false;
+    }
+
+    SubModelRefCount(usModelId);
+    info.bIsModelCachedHere = false;
+    info.lastNeeded = m_TickCountNow;
+    info.firstNeeded = m_TickCountNow;
+    info.bIsModelLoadedByGame = false;
+
+    if (uiNumModelsCachedHereOnly > 0)
+        uiNumModelsCachedHereOnly--;
+
+    OutputDebugLine(SString("[Cache] End caching model %d  (%s)", usModelId, contextTag));
+
+    return true;
 }

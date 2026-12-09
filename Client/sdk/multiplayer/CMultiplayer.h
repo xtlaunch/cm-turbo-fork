@@ -467,4 +467,7 @@ public:
 
     virtual unsigned int EntryInfoNodePool_NoOfUsedSpaces() const noexcept = 0;
     virtual unsigned int PtrNodeDoubleLinkPool_NoOfUsedSpaces() const noexcept = 0;
+
+    virtual void SetFarDrawDistance(bool bEnabled, float fNormalDistance) = 0;
+    virtual SString GetVehicleStats() = 0;
 };

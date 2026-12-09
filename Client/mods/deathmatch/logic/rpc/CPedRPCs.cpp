@@ -202,6 +202,10 @@ void CPedRPCs::WarpPedIntoVehicle(CClientEntity* pSource, NetBitStreamInterface&
             {
                 CStaticFunctionDefinitions::WarpPedIntoVehicle(pPed, pVehicle, ucSeat);
             }
+            else
+            {
+                g_pClientGame->CmlQueueWarp(pPed->GetID(), VehicleID, ucSeat, ucTimeContext);
+            }
         }
     }
 }

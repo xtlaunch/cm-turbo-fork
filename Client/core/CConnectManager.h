@@ -57,6 +57,9 @@ private:
 
     CServerListItem* m_pServerItem;
     bool             m_bNotifyServerBrowser;
+    bool             m_bJoinWait = false;
+    unsigned long    m_ulJoinWait = 0;
+    void             EnterMod();
 
     bool CheckNickProvided(const char* szNick);
 };

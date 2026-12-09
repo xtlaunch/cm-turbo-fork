@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<title>CM Launcher</title>
+<link rel="stylesheet" href="menu.css">
+</head>
+<body>
+<div class="stage" id="stage">
+  <div class="app" id="app">
+    <header class="top">
+      <div class="logo"><svg viewBox="30 30 196 196" aria-hidden="true"><path d="M87.9 78.7 A70 70 0 1 0 168.1 78.7" fill="none" stroke="#8a2be2" stroke-width="36" stroke-linecap="round"/><path d="M128 46 V122" fill="none" stroke="currentColor" stroke-width="32" stroke-linecap="round"/></svg>CM Launcher<span class="rel"><span class="beta" id="beta" hidden>Wersja <b>BETA</b></span><span class="ver" id="ver"></span></span></div>
+      <nav class="tabs" id="tabs">
+        <button data-tab="game" hidden>Gra</button>
+        <button data-tab="srv">Serwery</button>
+        <i class="tab-ind" id="tabInd"></i>
+      </nav>
+      <div class="sp"></div>
+      <div class="tstat" id="tstat" hidden><span title="Ping"><svg class="ic"><use href="#i-signal"/></svg><b id="tPing">-</b> ms</span><span title="Klatki na sekundę"><b id="tFps">-</b> FPS</span></div>
+      <button class="acct" id="acct" type="button" data-acct></button>
+      <span class="clock" id="clock"></span>
+    </header>
+    <div class="body">
+      <aside class="side" id="side"></aside>
+      <main class="main">
+        <section class="view" id="vGame" hidden></section>
+        <section class="view" id="vHome" hidden></section>
+        <section class="view" id="vList" hidden></section>
+        <section class="view" id="vSrv" hidden></section>
+        <section class="view" id="vSet" hidden></section>
+      </main>
+    </div>
+  </div>
+  <div class="modal" id="modal" hidden><div class="mbox" id="mbox" role="dialog" aria-modal="true"></div></div>
+  <div class="toast" id="toast" hidden></div>
+  <div class="xfer" id="xfer" hidden><div class="xfer-l"><b id="xferT"></b><span id="xferS"></span></div><span class="xfer-bar"><i id="xferB"></i></span></div>
+  <div class="sysov" id="nickdlg" hidden></div>
+  <div class="sysov" id="sysdlg" hidden></div>
+  <div class="sysov" id="pwdlg" hidden></div>
+  <section class="con" id="con" hidden>
+    <div class="con-head" id="conHead">
+      <span class="con-t"><svg class="ic"><use href="#i-term"/></svg><button class="con-tab" type="button" data-con-tab="con" aria-pressed="true">Konsola</button><button class="con-tab" type="button" data-con-tab="chat">Czat</button></span>
+      <span class="con-note" id="conNote"></span>
+      <input class="con-find" id="conFind" type="search" maxlength="60" autocomplete="off" spellcheck="false" placeholder="Szukaj" aria-label="Szukaj w liniach">
+      <button class="con-ib" data-con="detach" title="Otwórz w osobnym oknie" aria-label="Otwórz w osobnym oknie"><svg class="ic"><use href="#i-popout"/></svg></button>
+      <button class="con-ib" data-con="copyall" title="Kopiuj wszystko" aria-label="Kopiuj wszystko"><svg class="ic"><use href="#i-copy"/></svg></button>
+      <button class="con-ib" data-con="clear" title="Wyczyść" aria-label="Wyczyść"><svg class="ic"><use href="#i-trash"/></svg></button>
+      <button class="con-ib" data-act="console" title="Zamknij" aria-label="Zamknij"><svg class="ic"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="con-lines" id="conLines"></div>
+    <button class="con-more" id="conMore" type="button" hidden></button>
+    <label class="con-in"><span class="pr">&gt;</span><input id="conInput" type="text" maxlength="255" autocomplete="off" spellcheck="false" aria-label="Komenda"></label>
+    <i class="rz n" data-rz="n"></i><i class="rz s" data-rz="s"></i><i class="rz e" data-rz="e"></i><i class="rz w" data-rz="w"></i>
+    <i class="rz ne" data-rz="ne"></i><i class="rz nw" data-rz="nw"></i><i class="rz sw" data-rz="sw"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 3 7 9M1 6 4 9"/></svg></i><i class="rz se" data-rz="se"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M9 3 3 9M9 6 6 9"/></svg></i>
+  </section>
+  <div class="ctx" id="ctx" hidden>
+    <button data-ctx="copy">Kopiuj<span>CTRL+C</span></button>
+    <button data-ctx="paste">Wklej<span>CTRL+V</span></button>
+    <button data-ctx="all">Zaznacz wszystko<span>CTRL+A</span></button>
+  </div>
+</div>
+<script src="settings.js"></script>
+<script src="menu.js"></script>
+</body>
+</html>

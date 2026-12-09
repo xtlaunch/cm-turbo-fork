@@ -17,6 +17,8 @@
 #include <game/CRenderWare.h>
 #include <multiplayer/CMultiplayer.h>
 #include <core/CClientBase.h>
+#include "CCmlAccount.h"
+#include "CCmlDiag.h"
 #include "CrashHandler.h"
 #include <CrashTelemetry.h>
 
@@ -1732,7 +1734,10 @@ void CCrashDumpWriter::DumpCoreLog(_EXCEPTION_POINTERS* pException, CExceptionIn
     time_t timeTemp;
     time(&timeTemp);
 
-    const auto strMTAVersionFull = SString("%s.%s", MTA_DM_BUILDTAG_LONG, *GetApplicationSetting("mta-version-ext").SplitRight(".", nullptr, -2));
+    const SString strTurbo = CCmlAccount::TurboVersion();
+    SString       strVersionText = "CM Turbo";
+    if (!strTurbo.empty())
+        strVersionText = SString("CM Turbo %s", *strTurbo);
 
     constexpr auto kNullInstructionPointer = 0u;
     static_assert(kNullInstructionPointer == 0u, "Null instruction pointer must be zero");
@@ -1745,7 +1750,7 @@ void CCrashDumpWriter::DumpCoreLog(_EXCEPTION_POINTERS* pException, CExceptionIn
     const auto                 eipAnnotation = isNullJump ? kNullJumpAnnotation : kEmptyAnnotation;
 
     SString strInfo{};
-    strInfo += SString("Version = %s\n", strMTAVersionFull.c_str());
+    strInfo += SString("Version = %s\n", strVersionText.c_str());
     strInfo += SString("Time = %s", ctime(&timeTemp));
     strInfo += SString("Module = %s\n", pExceptionInformation->GetModulePathName());
     strInfo += SString("Code = 0x%08X\n", pExceptionInformation->GetCode());
@@ -1870,6 +1875,15 @@ void CCrashDumpWriter::DumpCoreLog(_EXCEPTION_POINTERS* pException, CExceptionIn
     catch (...)
     {
         SAFE_DEBUG_OUTPUT("CCrashDumpWriter::DumpCoreLog - Exception while querying enhanced info\n");
+        hasEnhancedInfo = false;
+    }
+
+    // A record left over from an earlier exception has no place in this
+    // crash's report. Only accept data captured for the same fault.
+    if (hasEnhancedInfo &&
+        (pException == nullptr || pException->ExceptionRecord == nullptr || !IsEnhancedInfoFreshFor(enhancedInfo, *pException->ExceptionRecord)))
+    {
+        SAFE_DEBUG_OUTPUT("CCrashDumpWriter::DumpCoreLog - Enhanced info does not match the current exception (stale), ignoring\n");
         hasEnhancedInfo = false;
     }
 
@@ -2170,6 +2184,8 @@ void CCrashDumpWriter::DumpCoreLog(_EXCEPTION_POINTERS* pException, CExceptionIn
 
 void CCrashDumpWriter::DumpMiniDump(_EXCEPTION_POINTERS* pException, CExceptionInformation* pExceptionInformation)
 {
+    CCmlAccount::WipeSecrets();
+    CCmlDiag::SetContext(pException ? pException->ContextRecord : nullptr);
     WriteDebugEvent("CCrashDumpWriter::DumpMiniDump");
     SAFE_DEBUG_OUTPUT("CCrashDumpWriter::DumpMiniDump - Starting minidump creation...\n");
 
@@ -2281,7 +2297,16 @@ void CCrashDumpWriter::DumpMiniDump(_EXCEPTION_POINTERS* pException, CExceptionI
                 const std::string       telemetryNote = CrashTelemetry::BuildAllocationTelemetryNote();
                 std::string             basicSummary;
                 ENHANCED_EXCEPTION_INFO enhancedInfo{};
-                const bool              hasEnhancedInfo = (GetEnhancedExceptionInfo(&enhancedInfo) != FALSE);
+                bool                    hasEnhancedInfo = (GetEnhancedExceptionInfo(&enhancedInfo) != FALSE);
+
+                // Only embed data captured for the exception this dump
+                // belongs to; a leftover record from an earlier exception
+                // would attach the wrong registers, trace, and offset.
+                if (hasEnhancedInfo &&
+                    (pException == nullptr || pException->ExceptionRecord == nullptr || !IsEnhancedInfoFreshFor(enhancedInfo, *pException->ExceptionRecord)))
+                {
+                    hasEnhancedInfo = false;
+                }
 
                 if (hasEnhancedInfo)
                 {
@@ -2425,6 +2450,9 @@ void CCrashDumpWriter::DumpMiniDump(_EXCEPTION_POINTERS* pException, CExceptionI
                         SetApplicationSetting("diagnostics", "last-dump-extra", "none");
                         SetApplicationSetting("diagnostics", "last-dump-save", strPathFilename);
                         SetApplicationSetting("diagnostics", "last-dump-complete", "");
+
+                        AppendDumpSection(strPathFilename, "try-cml", "added-cml", 'CMLs', 'CMLe',
+                                          [](CBuffer& buffer) { CCrashDumpWriter::GetCmlInfo(buffer); });
 
                         AppendDumpSection(strPathFilename, "try-pools", "added-pools", 'POLs', 'POLe',
                                           [](CBuffer& buffer) { CCrashDumpWriter::GetPoolInfo(buffer); });
@@ -3325,6 +3353,49 @@ void CCrashDumpWriter::GetMiscInfo(CBuffer& buffer)
     stream.Write(ucB);
 
     stream.Write(ms_uiInCrashZone);
+}
+
+void CCrashDumpWriter::GetCmlInfo(CBuffer& buffer)
+{
+    std::size_t              uiFree = 0;
+    std::size_t              uiLargest = 0;
+    MEMORY_BASIC_INFORMATION info{};
+    for (uintptr_t uiAddress = 0x10000; VirtualQuery(reinterpret_cast<const void*>(uiAddress), &info, sizeof(info)) == sizeof(info);)
+    {
+        if (info.State == MEM_FREE)
+        {
+            uiFree += info.RegionSize;
+            uiLargest = std::max(uiLargest, static_cast<std::size_t>(info.RegionSize));
+        }
+        const uintptr_t uiNext = reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize;
+        if (info.RegionSize == 0 || uiNext <= uiAddress)
+            break;
+        uiAddress = uiNext;
+    }
+
+    MEMORYSTATUSEX memory{};
+    memory.dwLength = sizeof(memory);
+    GlobalMemoryStatusEx(&memory);
+
+    FILETIME created{}, exited{}, kernel{}, user{}, now{};
+    int      iUptime = 0;
+    if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user))
+    {
+        GetSystemTimeAsFileTime(&now);
+        const auto toTicks = [](const FILETIME& value)
+        { return (static_cast<unsigned long long>(value.dwHighDateTime) << 32) | value.dwLowDateTime; };
+        if (toTicks(now) > toTicks(created))
+            iUptime = static_cast<int>((toTicks(now) - toTicks(created)) / 10000000ULL);
+    }
+
+    const SString strInfo("version=%s\nuptime=%d\nfreeKB=%u\nlargestKB=%u\nramMB=%u\nramFreeMB=%u\nvulkan=%d\nzone=%u\n", *CCmlAccount::TurboVersion(),
+                          iUptime, static_cast<uint>(uiFree / 1024), static_cast<uint>(uiLargest / 1024), static_cast<uint>(memory.ullTotalPhys / 1048576),
+                          static_cast<uint>(memory.ullAvailPhys / 1048576), GetModuleHandleW(L"vulkan-1.dll") != nullptr ? 1 : 0, ms_uiInCrashZone);
+    std::string strText = strInfo;
+    CCmlDiag::Append(strText);
+    buffer.Clear();
+    CBufferWriteStream stream(buffer);
+    stream.WriteBytes(strText.c_str(), static_cast<int>(strText.length()));
 }
 
 void CCrashDumpWriter::GetMemoryInfo(CBuffer& buffer)

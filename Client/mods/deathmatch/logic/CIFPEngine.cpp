@@ -23,6 +23,7 @@ std::shared_ptr<CClientIFP> CIFPEngine::LoadIFP(CResource* resource, CClientMana
         // Create a IFP element
         std::shared_ptr<CClientIFP> pIFP(new CClientIFP(clientManager, INVALID_ELEMENT_ID));
 
+        const SString strCmlFile = isRawInput ? SString() : ExtractFilename(input);
         // Try to load the IFP file
         if (pIFP->Load(blockName, isRawInput, std::move(input)))
         {
@@ -34,6 +35,8 @@ std::shared_ptr<CClientIFP> CIFPEngine::LoadIFP(CResource* resource, CClientMana
 
             return pIFP;
         }
+        if (pIFP->CmlDamaged())
+            g_pCore->CmlSaved("ifp", -1, resource->GetName(), *strCmlFile);
     }
     return nullptr;
 }

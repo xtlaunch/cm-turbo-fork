@@ -195,6 +195,22 @@ public:
     virtual void           SetLastConnectedServerName(const SString& strServerName) = 0;
 
     virtual void OnPostColorFilterRender() = 0;
+
+    virtual bool CmlTransfer(bool bVisible, uint64_t uiDone, uint64_t uiTotal) = 0;
+    virtual SString CmlTakeJoinTicket() = 0;
+
+    virtual void CmlTrail(const char* szText, const char* szName = nullptr, int iNumber = -1) = 0;
+    virtual void CmlModel(const char* szKind, int iModel) = 0;
+    virtual void CmlScriptProbe(bool (*pProbe)(char* szOut, unsigned int uiSize, bool)) = 0;
+    virtual void CmlSaved(const char* szKind, int iModel = -1, const char* szResource = nullptr, const char* szFile = nullptr) = 0;
+    virtual void CmlModelOwner(bool (*pOwner)(int iModel, char* szOut, unsigned int uiSize)) = 0;
+    virtual unsigned int CmlTextureLimit() = 0;
+    virtual const volatile bool* CmlProfFlag() = 0;
+    virtual void                 CmlProfBegin(int iSection, int iTag) = 0;
+    virtual void                 CmlProfEnd() = 0;
+    virtual int                  CmlProfTag(const char* szName) = 0;
+    virtual void                 SetCmlStreamingCap(size_t uiBytes) = 0;
+    virtual void                 CmlDiskWait(bool bBegin) = 0;
 };
 
 class CClientTime

@@ -67,7 +67,10 @@ CWebCore::~CWebCore()
         if (pWebView) [[likely]]
             pWebView->CloseBrowser();
     }
-    m_WebViews.clear();
+    {
+        std::lock_guard<std::mutex> lock(m_WebViewsMutex);
+        m_WebViews.clear();
+    }
     CefClearSchemeHandlerFactories();
 
     // Don't call CefShutdown() here to avoid freeze.
@@ -311,7 +314,10 @@ CWebViewInterface* CWebCore::CreateWebView(unsigned int uiWidth, unsigned int ui
 
     // Create our webview implementation
     CefRefPtr<CWebView> pWebView = new CWebView(bIsLocal, pWebBrowserRenderItem, bTransparent);
-    m_WebViews.push_back(pWebView);
+    {
+        std::lock_guard<std::mutex> lock(m_WebViewsMutex);
+        m_WebViews.push_back(pWebView);
+    }
 
     return static_cast<CWebViewInterface*>(pWebView.get());
 }
@@ -328,8 +334,13 @@ void CWebCore::DestroyWebView(CWebViewInterface* pWebViewInterface)
         RemoveWebViewEvents(pWebView.get());
         RemoveWebViewTasks(pWebView.get());
 
+        pWebView->DetachRenderItem();
+
         // Remove from list before closing to break reference cycles early
-        m_WebViews.remove(pWebView);
+        {
+            std::lock_guard<std::mutex> lock(m_WebViewsMutex);
+            m_WebViews.remove(pWebView);
+        }
 
         // CloseBrowser will eventually trigger OnBeforeClose which clears m_pWebView
         // This breaks the circular reference: CWebView -> CefBrowser -> CWebView
@@ -357,6 +368,7 @@ CWebView* CWebCore::FindWebView(CefRefPtr<CefBrowser> browser)
     if (!browser)
         return nullptr;
 
+    std::lock_guard<std::mutex> lock(m_WebViewsMutex);
     for (const auto& pWebView : m_WebViews)
     {
         if (!pWebView)
@@ -433,6 +445,8 @@ void CWebCore::DoEventQueuePulse()
 
         event.callback();
     }
+
+    CWebView::CountFrame();
 
     // Invoke paint method if necessary on the main thread
     for (auto& view : m_WebViews)
@@ -770,7 +784,9 @@ void CWebCore::OnPostScreenshot()
     // Re-draw textures
     for (auto& pWebView : m_WebViews)
     {
-        pWebView->GetCefBrowser()->GetHost()->Invalidate(CefBrowserHost::PaintElementType::PET_VIEW);
+        pWebView->Redraw();
+        if (auto pBrowser = pWebView->GetCefBrowser(); pBrowser)
+            pBrowser->GetHost()->Invalidate(CefBrowserHost::PaintElementType::PET_VIEW);
     }
 }
 
@@ -1056,7 +1072,7 @@ void CWebCore::StaticFetchRevisionFinished(const SHttpDownloadResult& result)
     if (!pWebCore) [[unlikely]]
         return;
 
-    if (result.bSuccess)
+    if (result.bSuccess && result.iErrorCode == 200)
     {
         if (result.dataSize > 1024 * 1024) [[unlikely]]
             return;
@@ -1095,7 +1111,7 @@ void CWebCore::StaticFetchRevisionFinished(const SHttpDownloadResult& result)
 
 void CWebCore::StaticFetchWhitelistFinished(const SHttpDownloadResult& result)
 {
-    if (!result.bSuccess)
+    if (!result.bSuccess || result.iErrorCode != 200)
         return;
 
     CWebCore* pWebCore = static_cast<CWebCore*>(result.pObj);
@@ -1152,7 +1168,7 @@ void CWebCore::StaticFetchWhitelistFinished(const SHttpDownloadResult& result)
 
 void CWebCore::StaticFetchBlacklistFinished(const SHttpDownloadResult& result)
 {
-    if (!result.bSuccess)
+    if (!result.bSuccess || result.iErrorCode != 200)
         return;
 
     CWebCore* pWebCore = static_cast<CWebCore*>(result.pObj);
@@ -1210,4 +1226,9 @@ void CWebCore::StaticFetchBlacklistFinished(const SHttpDownloadResult& result)
 bool CWebCore::GetGPUEnabled() const noexcept
 {
     return m_bGPUEnabled;
+}
+
+SString CWebCore::GetPaintStats()
+{
+    return CWebView::GetPaintStats();
 }

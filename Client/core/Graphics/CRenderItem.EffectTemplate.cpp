@@ -181,6 +181,7 @@ bool CEffectTemplate::IsValid()
 ////////////////////////////////////////////////////////////////
 void CEffectTemplate::OnLostDevice()
 {
+    InvalidateAppliedValues();
     m_pD3DEffect->OnLostDevice();
 }
 
@@ -193,6 +194,7 @@ void CEffectTemplate::OnLostDevice()
 ////////////////////////////////////////////////////////////////
 void CEffectTemplate::OnResetDevice()
 {
+    InvalidateAppliedValues();
     m_pD3DEffect->OnResetDevice();
 }
 
@@ -471,12 +473,24 @@ bool CEffectTemplate::HaveFilesChanged()
         {
             const SString& strPathFilename = iter->first;
             const SString& strMD5 = iter->second;
-            SString        strNewMD5 = CMD5Hasher::CalculateHexString(strPathFilename);
+
+            std::pair<unsigned long long, unsigned long long> fileStat{0, 0};
+            WIN32_FILE_ATTRIBUTE_DATA                         fileData;
+            if (GetFileAttributesExW(FromUTF8(strPathFilename), GetFileExInfoStandard, &fileData))
+                fileStat = {(static_cast<unsigned long long>(fileData.nFileSizeHigh) << 32) | fileData.nFileSizeLow,
+                            (static_cast<unsigned long long>(fileData.ftLastWriteTime.dwHighDateTime) << 32) | fileData.ftLastWriteTime.dwLowDateTime};
+            const auto statIter = m_FileStatMap.find(strPathFilename);
+            if (fileStat.second && statIter != m_FileStatMap.end() && statIter->second == fileStat)
+                continue;
+
+            SString strNewMD5 = CMD5Hasher::CalculateHexString(strPathFilename);
             if (strNewMD5 != strMD5)
             {
                 OutputDebugLine(SString("[Shader] %s file has changed from %s to %s", *strPathFilename, *strMD5, *strNewMD5));
                 m_bHaveFilesChanged = true;
             }
+            else if (fileStat.second)
+                m_FileStatMap[strPathFilename] = fileStat;
         }
     }
     return m_bHaveFilesChanged;

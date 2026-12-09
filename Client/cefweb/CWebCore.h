@@ -116,11 +116,14 @@ public:
 
     bool GetGPUEnabled() const noexcept;
 
+    SString GetPaintStats() override;
+
 private:
     typedef std::pair<bool, eWebFilterType> WebFilterPair;
 
     CWebsiteRequests*              m_pRequestsGUI;
     std::list<CefRefPtr<CWebView>> m_WebViews;
+    std::mutex                     m_WebViewsMutex;
     bool                           m_bTestmodeEnabled;
     CWebView*                      m_pFocusedWebView;
 

@@ -29,6 +29,23 @@ public:
 
     IDirect3DVertexDeclaration9* GetOriginal() { return m_pOriginal; }
 
+    static CProxyDirect3DVertexDeclaration* FromInterface(void* pInterface)
+    {
+        return pInterface && *static_cast<void**>(pInterface) == ms_pVTable
+                   ? static_cast<CProxyDirect3DVertexDeclaration*>(static_cast<IDirect3DVertexDeclaration9*>(pInterface))
+                   : nullptr;
+    }
+    const CProxyDirect3DDevice9::SD3DVertexDeclState& GetInfo() const { return m_info; }
+    bool                                              HasPosition() const { return m_bHasPosition; }
+    WORD                                              GetPositionStream() const { return m_wPositionStream; }
+    WORD                                              GetPositionOffset() const { return m_wPositionOffset; }
+
 protected:
-    IDirect3DVertexDeclaration9* m_pOriginal;
+    inline static void* ms_pVTable = nullptr;
+
+    IDirect3DVertexDeclaration9*               m_pOriginal;
+    CProxyDirect3DDevice9::SD3DVertexDeclState m_info;
+    bool                                       m_bHasPosition = false;
+    WORD                                       m_wPositionStream = 0;
+    WORD                                       m_wPositionOffset = 0;
 };

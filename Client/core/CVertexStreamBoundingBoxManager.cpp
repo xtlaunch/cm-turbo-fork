@@ -12,6 +12,8 @@
 #include "StdInc.h"
 #include "CVertexStreamBoundingBoxManager.h"
 #include "DXHook/CProxyDirect3DDevice9.h"
+#include "DXHook/CProxyDirect3DVertexBuffer.h"
+#include "DXHook/CProxyDirect3DVertexDeclaration.h"
 
 CVertexStreamBoundingBoxManager* CVertexStreamBoundingBoxManager::ms_Singleton = NULL;
 
@@ -117,6 +119,13 @@ float CVertexStreamBoundingBoxManager::GetDistanceSqToGeometry(D3DPRIMITIVETYPE 
     if (!m_pDevice)
         return 0.f;
 
+    if (PrimitiveType != D3DPT_TRIANGLESTRIP && PrimitiveType != D3DPT_TRIANGLELIST)
+        return 0.f;
+
+    CBox boundingBox;
+    if (GetCachedBoundingBox(BaseVertexIndex, MinVertexIndex, NumVertices, boundingBox))
+        return CalcDistanceSq(boundingBox);
+
     // Cache info
     SCurrentStateInfo2 state;
 
@@ -132,11 +141,33 @@ float CVertexStreamBoundingBoxManager::GetDistanceSqToGeometry(D3DPRIMITIVETYPE 
     if (!CheckCanDoThis(state))
         return 0.f;
 
-    CBox boundingBox;
     if (!GetVertexStreamBoundingBox(state, boundingBox))
         return 0.f;
 
-    return CalcDistanceSq(state, boundingBox);
+    return CalcDistanceSq(boundingBox);
+}
+
+///////////////////////////////////////////////////////////////
+//
+// CVertexStreamBoundingBoxManager::GetCachedBoundingBox
+//
+// Use already known bounds without querying the device
+//
+///////////////////////////////////////////////////////////////
+bool CVertexStreamBoundingBoxManager::GetCachedBoundingBox(INT BaseVertexIndex, UINT MinVertexIndex, UINT NumVertices, CBox& outBoundingBox)
+{
+    CProxyDirect3DVertexDeclaration* pDecl;
+    CProxyDirect3DVertexBuffer*      pBuffer;
+    UINT                             uiOffset, uiStride;
+    if (!CDirect3DEvents9::GetBoundPositionStream(pDecl, pBuffer, uiOffset, uiStride))
+        return false;
+
+    const auto iter = m_StreamBoundsInfoMap.find(pBuffer->GetOriginal());
+    if (iter == m_StreamBoundsInfoMap.end())
+        return false;
+
+    const uint viMinBased = MinVertexIndex + BaseVertexIndex;
+    return iter->second.ConvertedRanges.IsRangeSet(viMinBased * uiStride + uiOffset, NumVertices * uiStride, outBoundingBox);
 }
 
 ///////////////////////////////////////////////////////////////
@@ -146,15 +177,21 @@ float CVertexStreamBoundingBoxManager::GetDistanceSqToGeometry(D3DPRIMITIVETYPE 
 // Calculate distance squared from the camera to the bounding box
 //
 ///////////////////////////////////////////////////////////////
-float CVertexStreamBoundingBoxManager::CalcDistanceSq(const SCurrentStateInfo2& state, const CBox& boundingBox)
+float CVertexStreamBoundingBoxManager::CalcDistanceSq(const CBox& boundingBox)
 {
     // Get camera pos
     const D3DXMATRIX& matWorld = g_pDeviceState->TransformState.WORLD;
     const D3DXMATRIX& matView = g_pDeviceState->TransformState.VIEW;
 
-    D3DXMATRIX matViewInv;
-    D3DXMatrixInverse(&matViewInv, NULL, &matView);
-    const CVector& vecCamPos = (CVector&)matViewInv.m[3][0];
+    if (!m_bLastViewValid || memcmp(&m_matLastView, &matView, sizeof(D3DXMATRIX)) != 0)
+    {
+        D3DXMATRIX matViewInv;
+        D3DXMatrixInverse(&matViewInv, NULL, &matView);
+        m_matLastView = matView;
+        m_vecLastCamPos = (CVector&)matViewInv.m[3][0];
+        m_bLastViewValid = true;
+    }
+    const CVector& vecCamPos = m_vecLastCamPos;
 
     // Get object rotation
     const CVector& vecObjRight = (CVector&)matWorld.m[0][0];
@@ -437,7 +474,8 @@ bool CVertexStreamBoundingBoxManager::CheckCanDoThis(SCurrentStateInfo2& state)
 ///////////////////////////////////////////////////////////////
 SStreamBoundsInfo* CVertexStreamBoundingBoxManager::GetStreamBoundsInfo(IDirect3DVertexBuffer9* pStreamData)
 {
-    return MapFind(m_StreamBoundsInfoMap, pStreamData);
+    const auto iter = m_StreamBoundsInfoMap.find(pStreamData);
+    return iter == m_StreamBoundsInfoMap.end() ? nullptr : &iter->second;
 }
 
 ///////////////////////////////////////////////////////////////
@@ -449,18 +487,7 @@ SStreamBoundsInfo* CVertexStreamBoundingBoxManager::GetStreamBoundsInfo(IDirect3
 ///////////////////////////////////////////////////////////////
 SStreamBoundsInfo* CVertexStreamBoundingBoxManager::CreateStreamBoundsInfo(const SCurrentStateInfo2& state)
 {
-    SStreamBoundsInfo* pStreamBoundsInfo = MapFind(m_StreamBoundsInfoMap, state.stream.pStreamData);
-    if (!pStreamBoundsInfo)
-    {
-        // Create it
-        SStreamBoundsInfo info;
-
-        // Save info
-        MapSet(m_StreamBoundsInfoMap, state.stream.pStreamData, info);
-        pStreamBoundsInfo = MapFind(m_StreamBoundsInfoMap, state.stream.pStreamData);
-    }
-
-    return pStreamBoundsInfo;
+    return &m_StreamBoundsInfoMap[state.stream.pStreamData];
 }
 
 ///////////////////////////////////////////////////////////////
@@ -472,9 +499,7 @@ SStreamBoundsInfo* CVertexStreamBoundingBoxManager::CreateStreamBoundsInfo(const
 ///////////////////////////////////////////////////////////////
 void CVertexStreamBoundingBoxManager::OnVertexBufferDestroy(IDirect3DVertexBuffer9* pStreamData)
 {
-    SStreamBoundsInfo* pStreamBoundsInfo = GetStreamBoundsInfo(pStreamData);
-    if (pStreamBoundsInfo)
-        MapRemove(m_StreamBoundsInfoMap, pStreamData);
+    m_StreamBoundsInfoMap.erase(pStreamData);
 }
 
 ///////////////////////////////////////////////////////////////

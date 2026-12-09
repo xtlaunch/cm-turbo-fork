@@ -291,6 +291,7 @@ void CResource::Load()
         m_bLoadAfterReceivingNoClientCacheScripts = true;
         return;
     }
+    g_pCore->CmlTrail("start zasobu", m_strResourceName);
 
     if (m_pRootEntity)
     {
@@ -392,6 +393,8 @@ void CResource::Load()
             {
                 // Write resource net ID
                 pBitStream->Write(GetNetID());
+                if (pBitStream->Can(eBitStreamVersion::OnPlayerResourceStartGeneration))
+                    pBitStream->Write(m_uiStartGeneration);
 
                 g_pNet->SendPacket(PACKET_ID_PLAYER_RESOURCE_START, pBitStream, PACKET_PRIORITY_HIGH, PACKET_RELIABILITY_RELIABLE_ORDERED);
             }
@@ -405,6 +408,7 @@ void CResource::Load()
 
 void CResource::Stop()
 {
+    g_pCore->CmlTrail("stop zasobu", m_strResourceName);
     m_bStarting = false;
     m_bStopping = true;
     CLuaArguments Arguments;

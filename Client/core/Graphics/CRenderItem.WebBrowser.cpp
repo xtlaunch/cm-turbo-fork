@@ -19,6 +19,11 @@
 void CWebBrowserItem::PostConstruct(CRenderItemManager* pRenderItemManager, uint uiSizeX, uint uiSizeY)
 {
     Super::PostConstruct(pRenderItemManager);
+    m_bShared = false;
+    m_bDeviceLost = false;
+    m_uiGeneration = 0;
+    m_pfnDeviceLost = nullptr;
+    m_pDeviceLostArg = nullptr;
     m_uiSizeX = uiSizeX;
     m_uiSizeY = uiSizeY;
     m_uiSurfaceSizeX = uiSizeX;
@@ -62,6 +67,12 @@ bool CWebBrowserItem::IsValid()
 ////////////////////////////////////////////////////////////////
 void CWebBrowserItem::OnLostDevice()
 {
+    m_bDeviceLost = true;
+    m_uiGeneration++;
+    if (m_pfnDeviceLost)
+        m_pfnDeviceLost(m_pDeviceLostArg);
+    if (m_bShared)
+        ReleaseUnderlyingData();
 }
 
 ////////////////////////////////////////////////////////////////
@@ -73,6 +84,9 @@ void CWebBrowserItem::OnLostDevice()
 ////////////////////////////////////////////////////////////////
 void CWebBrowserItem::OnResetDevice()
 {
+    m_bDeviceLost = false;
+    if (m_bShared && !m_pD3DTexture)
+        CreateUnderlyingData();
 }
 
 ////////////////////////////////////////////////////////////////
@@ -88,7 +102,8 @@ void CWebBrowserItem::CreateUnderlyingData()
     assert(!m_pD3DTexture);
 
     // Check if texture is actually created. It can be failed in some conditions(e.g. lack of memory).
-    if (FAILED(D3DXCreateTexture(m_pDevice, m_uiSizeX, m_uiSizeY, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, (IDirect3DTexture9**)&m_pD3DTexture)) ||
+    if (FAILED(D3DXCreateTexture(m_pDevice, m_uiSizeX, m_uiSizeY, 1, m_bShared ? D3DUSAGE_RENDERTARGET : 0, D3DFMT_A8R8G8B8,
+                                 m_bShared ? D3DPOOL_DEFAULT : D3DPOOL_MANAGED, (IDirect3DTexture9**)&m_pD3DTexture)) ||
         !m_pD3DTexture)
         return;
 
@@ -98,6 +113,9 @@ void CWebBrowserItem::CreateUnderlyingData()
         SAFE_RELEASE(m_pD3DTexture);
         return;
     }
+
+    if (m_bShared)
+        m_pDevice->ColorFill(m_pD3DRenderTargetSurface, nullptr, 0);
 
     // D3DXCreateTexture sets width and height to 1 if the argument value was 0
     // See: https://docs.microsoft.com/en-us/windows/desktop/direct3d9/d3dxcreatetexture
@@ -137,5 +155,19 @@ void CWebBrowserItem::Resize(const CVector2D& size)
 
     // Recreate texture
     ReleaseUnderlyingData();
+    if (!m_bShared || !m_bDeviceLost)
+        CreateUnderlyingData();
+}
+
+bool CWebBrowserItem::SetShared(bool bShared)
+{
+    if (m_bShared == bShared)
+        return IsValid();
+    if (m_bDeviceLost)
+        return false;
+
+    m_bShared = bShared;
+    ReleaseUnderlyingData();
     CreateUnderlyingData();
+    return IsValid();
 }

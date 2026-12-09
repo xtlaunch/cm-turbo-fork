@@ -25,6 +25,7 @@ public:
     bool          IsFreeTextureDictonarySlot(std::uint32_t uiTxdId);
 
     std::uint16_t GetFreeTextureDictonarySlot();
+    CTextureDictonarySAInterface* GetTextureDictonarySlot(std::uint32_t uiTxdId) { return (*m_ppTxdPoolInterface)->IsContains(uiTxdId) ? (*m_ppTxdPoolInterface)->GetObject(uiTxdId) : nullptr; }
 
 private:
     CPoolSAInterface<CTextureDictonarySAInterface>** m_ppTxdPoolInterface;

@@ -67,6 +67,9 @@ public:
                                                       IDirect3DSurface9** ppSurface, HANDLE* pSharedHandle);
     static HRESULT PresentGuarded(IDirect3DDevice9* pDevice, CONST RECT* pSourceRect, CONST RECT* pDestRect, HWND hDestWindowOverride,
                                   CONST RGNDATA* pDirtyRegion);
+    static void    OnStreamSourceSet(UINT uiStream, IDirect3DVertexBuffer9* pStreamData, UINT uiOffset, UINT uiStride, bool bSuccess);
+    static void OnVertexDeclarationDestroy(class CProxyDirect3DVertexDeclaration* pProxy);
+    static bool GetBoundPositionStream(class CProxyDirect3DVertexDeclaration*& pOutDecl, class CProxyDirect3DVertexBuffer*& pOutBuffer, UINT& uiOutOffset, UINT& uiOutStride);
     static bool    IsDeviceOperational(IDirect3DDevice9* pDevice, bool* pbTemporarilyLost = nullptr, HRESULT* pHrCooperativeLevel = nullptr);
     static HRESULT CreateVertexBuffer(IDirect3DDevice9* pDevice, UINT Length, DWORD Usage, DWORD FVF, D3DPOOL Pool, IDirect3DVertexBuffer9** ppVertexBuffer,
                                       HANDLE* pSharedHandle);

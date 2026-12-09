@@ -31,6 +31,5 @@ private:
     void DoDeleteAllSmartPointers();
 
     CMappedList<class CClientEntity*> m_List;
-    bool                              m_bAllowUnreference;
     CMappedList<class CClientEntity*> m_ListRawSmartPointer;
 };

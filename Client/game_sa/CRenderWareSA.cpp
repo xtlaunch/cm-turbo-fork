@@ -12,12 +12,20 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "CDffCheck.h"
+#include "CVideoMemory.h"
+#include <algorithm>
+#include <climits>
+#include <memory>
+#include <vector>
 #include <CMatrix.h>
 #include <core/CCoreInterface.h>
 #define RWFUNC_IMPLEMENT
 #include <game/RenderWareD3D.h>
 #include "CColModelSA.h"
 #include "CFileLoaderSA.h"
+#include "CAnimManagerSA.h"
+#include "CModelInfoSA.h"
 #include "CGameSA.h"
 #include "CRenderWareSA.h"
 #include "CRenderWareSA.ShaderMatching.h"
@@ -209,6 +217,9 @@ CRenderWareSA::~CRenderWareSA()
 // Reads and parses a TXD file specified by a path (szTXD)
 RwTexDictionary* CRenderWareSA::ReadTXD(const SString& strFilename, const SString& buffer)
 {
+    if (!MakeRoomForLoad())
+        return NULL;
+
     // open the stream
     RwStream* streamTexture;
     RwBuffer  streamBuffer;
@@ -247,8 +258,192 @@ RwTexDictionary* CRenderWareSA::ReadTXD(const SString& strFilename, const SStrin
 // Reads and parses a DFF file specified by a path (szDFF) into a CModelInfo identified by the object id (usModelID)
 // bLoadEmbeddedCollisions should be true for vehicles
 // Any custom TXD should be imported before this call
+namespace
+{
+    class CModelCollisionKeeper
+    {
+    public:
+        CModelCollisionKeeper(unsigned short usModelID, CBaseModelInfoSAInterface* pInterface) : m_usModelID(usModelID), m_pInterface(pInterface)
+        {
+            m_pOldCol = pInterface->pColModel;
+            m_usOldOwned = pInterface->usFlags & OWNS_COL;
+            pInterface->pColModel = nullptr;
+            pInterface->usFlags &= ~OWNS_COL;
+        }
+
+        ~CModelCollisionKeeper()
+        {
+            CColModelSAInterface* pNewCol = m_pInterface->pColModel;
+            if (!pNewCol)
+            {
+                m_pInterface->pColModel = m_pOldCol;
+                m_pInterface->usFlags = (m_pInterface->usFlags & ~OWNS_COL) | m_usOldOwned;
+                return;
+            }
+            if (!m_pOldCol || m_pOldCol == pNewCol || !m_usOldOwned || IsShared())
+                return;
+            const unsigned short usNewFlags = m_pInterface->usFlags;
+            m_pInterface->pColModel = m_pOldCol;
+            m_pInterface->usFlags |= OWNS_COL;
+            ((void(__thiscall*)(CBaseModelInfoSAInterface*))0x4C4C40)(m_pInterface);
+            m_pInterface->pColModel = pNewCol;
+            m_pInterface->usFlags = usNewFlags;
+        }
+
+    private:
+        static constexpr unsigned short OWNS_COL = 0x80;
+
+        bool IsShared() const
+        {
+            CModelInfo* pModelInfo = pGame->GetModelInfo(m_usModelID);
+            if (!pModelInfo)
+                return true;
+            const unsigned int uiParent = pModelInfo->GetParentID();
+            if (!uiParent || uiParent == m_usModelID)
+                return false;
+            auto* pParent = ((CBaseModelInfoSAInterface**)ARRAY_ModelInfo)[uiParent];
+            return pParent && pParent->pColModel == m_pOldCol;
+        }
+
+        unsigned short             m_usModelID;
+        CBaseModelInfoSAInterface* m_pInterface;
+        CColModelSAInterface*      m_pOldCol;
+        unsigned short             m_usOldOwned;
+    };
+}
+
+namespace
+{
+    bool         ms_bMergeVehicleMaterials = false;
+    unsigned int ms_uiMergedVehicleMaterials = 0;
+
+    bool SameEnvData(const BYTE* a, const BYTE* b)
+    {
+        if (!a || !b)
+            return a == b;
+        return !memcmp(a, b, 5) && *reinterpret_cast<const DWORD*>(a + 8) == *reinterpret_cast<const DWORD*>(b + 8);
+    }
+
+    bool SameSpecData(const BYTE* a, const BYTE* b)
+    {
+        if (!a || !b)
+            return a == b;
+        return !memcmp(a, b, 8);
+    }
+
+    bool SameMaterial(const RpMaterial* a, const RpMaterial* b)
+    {
+        if (a->texture != b->texture || memcmp(&a->color, &b->color, sizeof(a->color)) || a->render != b->render ||
+            memcmp(&a->lighting, &b->lighting, sizeof(a->lighting)))
+            return false;
+        const int  size = *reinterpret_cast<const int*>(0x8D62A4);
+        const int  envOffset = *reinterpret_cast<const int*>(0x8D12C4);
+        const int  specOffset = *reinterpret_cast<const int*>(0x8D12CC);
+        const auto pa = reinterpret_cast<const BYTE*>(a);
+        const auto pb = reinterpret_cast<const BYTE*>(b);
+        for (int offset = sizeof(RpMaterial); offset + 4 <= size; offset += 4)
+        {
+            const BYTE* va = *reinterpret_cast<BYTE* const*>(pa + offset);
+            const BYTE* vb = *reinterpret_cast<BYTE* const*>(pb + offset);
+            if (offset == envOffset ? !SameEnvData(va, vb) : offset == specOffset ? !SameSpecData(va, vb) : va != vb)
+                return false;
+        }
+        return true;
+    }
+
+    RpAtomic* MergeAtomicMaterials(RpAtomic* atomic, void*)
+    {
+        RpGeometry* geometry = atomic->geometry;
+        if (!geometry || !geometry->triangles || geometry->triangles_size <= 0 || geometry->materials.entries < 2)
+            return atomic;
+        const int        count = geometry->materials.entries;
+        std::vector<int> remap(count);
+        unsigned int     merged = 0;
+        for (int i = 0; i < count; ++i)
+        {
+            remap[i] = i;
+            RpMaterial* material = geometry->materials.materials[i];
+            for (int j = 0; material && j < i; ++j)
+            {
+                if (remap[j] == j && geometry->materials.materials[j] && SameMaterial(material, geometry->materials.materials[j]))
+                {
+                    remap[i] = j;
+                    ++merged;
+                    break;
+                }
+            }
+        }
+        if (!merged)
+            return atomic;
+        geometry->flags &= ~1u;
+        RpGeometryLock(geometry, 1);
+        for (int i = 0; i < geometry->triangles_size; ++i)
+        {
+            unsigned short& id = geometry->triangles[i].materialId;
+            if (id < count)
+                id = static_cast<unsigned short>(remap[id]);
+        }
+        RpGeometryUnlock(geometry);
+        ms_uiMergedVehicleMaterials += merged;
+        return atomic;
+    }
+}
+
+void CRenderWareSA::SetVehicleMaterialMerge(bool bEnabled)
+{
+    ms_bMergeVehicleMaterials = bEnabled;
+}
+
+unsigned int CRenderWareSA::GetVehicleMaterialMergeCount()
+{
+    return ms_uiMergedVehicleMaterials;
+}
+
+namespace
+{
+    int FilterModelFault(DWORD dwCode)
+    {
+        switch (dwCode)
+        {
+            case EXCEPTION_ACCESS_VIOLATION:
+            case EXCEPTION_INT_DIVIDE_BY_ZERO:
+            case EXCEPTION_INT_OVERFLOW:
+                return EXCEPTION_EXECUTE_HANDLER;
+            default:
+                return EXCEPTION_CONTINUE_SEARCH;
+        }
+    }
+
+    RpClump* ReadClumpGuarded(RwStream* pStream, bool& bFault)
+    {
+        __try
+        {
+            return RpClumpStreamRead(pStream);
+        }
+        __except (FilterModelFault(GetExceptionCode()))
+        {
+            bFault = true;
+            return nullptr;
+        }
+    }
+}
+
 RpClump* CRenderWareSA::ReadDFF(const SString& strFilename, const SString& buffer, unsigned short usModelID, bool bLoadEmbeddedCollisions)
 {
+    if (!MakeRoomForLoad())
+        return NULL;
+
+    SString        strFileData;
+    const SString* pData = &buffer;
+    if (buffer.empty() && FileLoad(std::nothrow, strFilename, strFileData))
+        pData = &strFileData;
+
+    if (const char* szDamage = DffCheck::FindDamage(pData->data(), pData->size()))
+    {
+        m_strLastLoadError = SString("the DFF is damaged: %s", szDamage);
+        return NULL;
+    }
+
     // Set correct TXD as materials are processed at the same time
     if (usModelID != 0)
     {
@@ -259,10 +454,10 @@ RpClump* CRenderWareSA::ReadDFF(const SString& strFilename, const SString& buffe
     // open the stream
     RwStream* streamModel;
     RwBuffer  streamBuffer;
-    if (!buffer.empty())
+    if (!pData->empty())
     {
-        streamBuffer.ptr = (void*)buffer.data();
-        streamBuffer.size = buffer.size();
+        streamBuffer.ptr = (void*)pData->data();
+        streamBuffer.size = pData->size();
         streamModel = RwStreamOpen(STREAM_TYPE_BUFFER, STREAM_MODE_READ, &streamBuffer);
     }
     else
@@ -283,16 +478,34 @@ RpClump* CRenderWareSA::ReadDFF(const SString& strFilename, const SString& buffe
         return NULL;
     }
 
-    // rockstar's collision hack: set the global particle emitter to the modelinfo pointer of this model
-    if (bLoadEmbeddedCollisions)
-        RpPrtStdGlobalDataSetStreamEmbedded((void*)pPool[usModelID]);
+    auto* pModelInfoInterface = reinterpret_cast<CBaseModelInfoSAInterface*>(pPool[usModelID]);
+    if (bLoadEmbeddedCollisions && !pModelInfoInterface)
+    {
+        RwStreamClose(streamModel, NULL);
+        return NULL;
+    }
 
-    // read the clump with all its extensions
-    RpClump* pClump = RpClumpStreamRead(streamModel);
-
-    // reset collision hack
+    std::unique_ptr<CModelCollisionKeeper> keeper;
     if (bLoadEmbeddedCollisions)
+    {
+        keeper = std::make_unique<CModelCollisionKeeper>(usModelID, pModelInfoInterface);
+        RpPrtStdGlobalDataSetStreamEmbedded((void*)pModelInfoInterface);
+        ((void(__cdecl*)())0x4C75A0)();
+    }
+
+    bool     bFault = false;
+    RpClump* pClump = ReadClumpGuarded(streamModel, bFault);
+    if (bFault)
+        m_strLastLoadError = "the DFF is damaged: it cannot be read";
+
+    if (bLoadEmbeddedCollisions)
+    {
         RpPrtStdGlobalDataSetStreamEmbedded(NULL);
+        ((void(__cdecl*)())0x4C75C0)();
+        keeper.reset();
+        if (pClump && ms_bMergeVehicleMaterials)
+            RpClumpForAllAtomics(pClump, reinterpret_cast<RpClumpForAllAtomicsCB_t>(MergeAtomicMaterials), nullptr);
+    }
 
     // close the stream
     RwStreamClose(streamModel, NULL);
@@ -396,6 +609,12 @@ bool CRenderWareSA::ReplaceModel(RpClump* pNew, unsigned short usModelID, DWORD 
             CBaseModelInfoSAInterface* pModelInfoInterface = pModelInfo->GetInterface();
             CBaseModelInfo_SetClump(pModelInfoInterface, pNewClone);
             RpClumpDestroy(pOldClump);
+
+            CTxdStore_RemoveRef(pModelInfoInterface->usTextureDictionary);
+
+            const uint uiAnimFileIndex = static_cast<CModelInfoSA*>(pModelInfo)->GetAnimFileIndex();
+            if (uiAnimFileIndex != 0xffffffff)
+                pGame->GetAnimManager()->RemoveAnimBlockRef(uiAnimFileIndex);
         }
     }
 
@@ -429,6 +648,244 @@ bool CRenderWareSA::ReplacePedModel(RpClump* pNew, unsigned short usModelID)
 }
 
 // Reads and parses a COL3 file
+namespace
+{
+    struct SFaceGroup
+    {
+        float          min[3];
+        float          max[3];
+        unsigned short first;
+        unsigned short last;
+    };
+    static_assert(sizeof(SFaceGroup) == 28, "Invalid size for SFaceGroup");
+
+    struct SFace
+    {
+        unsigned short index[3];
+        unsigned char  material;
+        unsigned char  light;
+    };
+    static_assert(sizeof(SFace) == 8, "Invalid size for SFace");
+
+    constexpr DWORD COL_STRUCT_START = 0x1C;
+    constexpr DWORD COL_FLAG_FACE_GROUPS = 8;
+    constexpr int   COL_GROUP_MIN_FACES = 64;
+    constexpr int   COL_GROUP_SIZE = 32;
+
+    class CColFaceGrouper
+    {
+    public:
+        static bool Build(const unsigned char* pData, DWORD dwSize, DWORD dwHeaderSize, std::vector<unsigned char>& out)
+        {
+            if (dwSize < dwHeaderSize)
+                return false;
+            const int   iFaces = *reinterpret_cast<const unsigned short*>(pData + 0x2C);
+            const DWORD dwFlags = *reinterpret_cast<const DWORD*>(pData + 0x30);
+            const DWORD dwVertices = *reinterpret_cast<const DWORD*>(pData + 0x40);
+            const DWORD dwFaces = *reinterpret_cast<const DWORD*>(pData + 0x44);
+            if (iFaces < COL_GROUP_MIN_FACES || iFaces > 32767 || (dwFlags & COL_FLAG_FACE_GROUPS) || dwVertices < COL_STRUCT_START || dwFaces < COL_STRUCT_START)
+                return false;
+            const DWORD dwVertexStart = dwVertices - COL_STRUCT_START;
+            const DWORD dwFaceStart = dwFaces - COL_STRUCT_START;
+            if (dwVertexStart < dwHeaderSize || dwFaceStart < dwHeaderSize || dwFaceStart > dwSize || dwSize - dwFaceStart < iFaces * sizeof(SFace) || dwVertexStart > dwSize)
+                return false;
+
+            CColFaceGrouper grouper;
+            grouper.m_pVertices = reinterpret_cast<const short*>(pData + dwVertexStart);
+            const DWORD dwMaxVertices = (dwSize - dwVertexStart) / 6;
+            const auto* pFaces = reinterpret_cast<const SFace*>(pData + dwFaceStart);
+            for (int i = 0; i < iFaces; ++i)
+                for (unsigned short index : pFaces[i].index)
+                    if (index >= dwMaxVertices)
+                        return false;
+            grouper.m_Faces.assign(pFaces, pFaces + iFaces);
+            grouper.Split(0, iFaces);
+
+            const DWORD dwFacesEnd = dwFaceStart + iFaces * sizeof(SFace);
+            out.assign(pData, pData + (dwFacesEnd == dwSize ? dwFaceStart : dwSize));
+            out.resize((out.size() + 3) & ~3u);
+            const DWORD dwGroups = static_cast<DWORD>(grouper.m_Groups.size());
+            for (auto it = grouper.m_Groups.rbegin(); it != grouper.m_Groups.rend(); ++it)
+                Append(out, &*it, sizeof(SFaceGroup));
+            Append(out, &dwGroups, sizeof(dwGroups));
+            *reinterpret_cast<DWORD*>(&out[0x44]) = static_cast<DWORD>(out.size()) + COL_STRUCT_START;
+            *reinterpret_cast<DWORD*>(&out[0x30]) = dwFlags | COL_FLAG_FACE_GROUPS;
+            Append(out, grouper.m_Faces.data(), iFaces * sizeof(SFace));
+            return true;
+        }
+
+    private:
+        static void Append(std::vector<unsigned char>& out, const void* pSource, size_t size)
+        {
+            const auto* pBytes = static_cast<const unsigned char*>(pSource);
+            out.insert(out.end(), pBytes, pBytes + size);
+        }
+
+        void Split(int iFirst, int iEnd)
+        {
+            int lo[3] = {INT_MAX, INT_MAX, INT_MAX}, hi[3] = {INT_MIN, INT_MIN, INT_MIN};
+            int cLo[3] = {INT_MAX, INT_MAX, INT_MAX}, cHi[3] = {INT_MIN, INT_MIN, INT_MIN};
+            for (int i = iFirst; i < iEnd; ++i)
+            {
+                for (int a = 0; a < 3; ++a)
+                {
+                    const int iCentre = Centre(m_Faces[i], a);
+                    cLo[a] = std::min(cLo[a], iCentre);
+                    cHi[a] = std::max(cHi[a], iCentre);
+                    for (unsigned short index : m_Faces[i].index)
+                    {
+                        const int iValue = m_pVertices[index * 3 + a];
+                        lo[a] = std::min(lo[a], iValue);
+                        hi[a] = std::max(hi[a], iValue);
+                    }
+                }
+            }
+            if (iEnd - iFirst <= COL_GROUP_SIZE)
+            {
+                SFaceGroup group;
+                for (int a = 0; a < 3; ++a)
+                {
+                    group.min[a] = lo[a] / 128.0f - 0.02f;
+                    group.max[a] = hi[a] / 128.0f + 0.02f;
+                }
+                group.first = static_cast<unsigned short>(iFirst);
+                group.last = static_cast<unsigned short>(iEnd - 1);
+                m_Groups.push_back(group);
+                return;
+            }
+            int axis = 0;
+            for (int a = 1; a < 3; ++a)
+                if (cHi[a] - cLo[a] > cHi[axis] - cLo[axis])
+                    axis = a;
+            const int iMiddle = iFirst + (iEnd - iFirst) / 2;
+            std::nth_element(m_Faces.begin() + iFirst, m_Faces.begin() + iMiddle, m_Faces.begin() + iEnd,
+                             [&](const SFace& a, const SFace& b) { return Centre(a, axis) < Centre(b, axis); });
+            Split(iFirst, iMiddle);
+            Split(iMiddle, iEnd);
+        }
+
+        int Centre(const SFace& face, int axis) const
+        {
+            return m_pVertices[face.index[0] * 3 + axis] + m_pVertices[face.index[1] * 3 + axis] + m_pVertices[face.index[2] * 3 + axis];
+        }
+
+        const short*            m_pVertices = nullptr;
+        std::vector<SFace>      m_Faces;
+        std::vector<SFaceGroup> m_Groups;
+    };
+}
+
+namespace
+{
+    template <class T>
+    bool ColRead(const unsigned char* pData, DWORD dwSize, DWORD dwAt, T& out)
+    {
+        if (dwAt > dwSize || dwSize - dwAt < sizeof(T))
+            return false;
+        memcpy(&out, pData + dwAt, sizeof(T));
+        return true;
+    }
+
+    bool ColSpan(DWORD dwSize, DWORD dwOffset, uint64_t uiBytes, DWORD& dwStart)
+    {
+        if (uiBytes == 0)
+            return true;
+        if (dwOffset < COL_STRUCT_START)
+            return false;
+        dwStart = dwOffset - COL_STRUCT_START;
+        return dwStart <= dwSize && uiBytes <= dwSize - dwStart;
+    }
+
+    const char* ColFacesDamage(const unsigned char* pData, DWORD dwSize, DWORD dwFaceOffset, DWORD dwFaces, DWORD dwVertexOffset)
+    {
+        if (dwFaces == 0)
+            return nullptr;
+        DWORD dwFaceStart = 0, dwVertexStart = 0;
+        if (!ColSpan(dwSize, dwFaceOffset, uint64_t(dwFaces) * sizeof(SFace), dwFaceStart))
+            return "faces outside the file";
+        if (!ColSpan(dwSize, dwVertexOffset, 6, dwVertexStart))
+            return "vertices outside the file";
+        const DWORD dwMaxVertices = (dwSize - dwVertexStart) / 6;
+        for (DWORD i = 0; i < dwFaces; ++i)
+        {
+            SFace face;
+            memcpy(&face, pData + dwFaceStart + i * sizeof(SFace), sizeof(SFace));
+            for (unsigned short index : face.index)
+                if (index >= dwMaxVertices)
+                    return "face points to a missing vertex";
+        }
+        return nullptr;
+    }
+
+    const char* ColDamage(const unsigned char* pData, DWORD dwSize, char cVersion)
+    {
+        if (cVersion == 'L')
+        {
+            DWORD dwAt = 40, dwCount = 0;
+            const DWORD dwItem[2] = {20, 28};
+            for (int iPart = 0; iPart < 3; ++iPart)
+            {
+                if (!ColRead(pData, dwSize, dwAt, dwCount))
+                    return "file ends too early";
+                dwAt += 4;
+                const uint64_t uiBytes = uint64_t(dwCount) * (iPart == 0 ? dwItem[0] : iPart == 1 ? 0 : dwItem[1]);
+                if (uiBytes > dwSize - dwAt)
+                    return "list longer than the file";
+                dwAt += static_cast<DWORD>(uiBytes);
+            }
+            DWORD dwVertices = 0, dwFaces = 0;
+            if (!ColRead(pData, dwSize, dwAt, dwVertices) || uint64_t(dwVertices) * 12 > dwSize - dwAt - 4)
+                return "vertex list longer than the file";
+            dwAt += 4 + dwVertices * 12;
+            if (!ColRead(pData, dwSize, dwAt, dwFaces) || uint64_t(dwFaces) * 16 > dwSize - dwAt - 4)
+                return "face list longer than the file";
+            dwAt += 4;
+            for (DWORD i = 0; i < dwFaces; ++i)
+            {
+                DWORD index[3];
+                memcpy(index, pData + dwAt + i * 16, sizeof(index));
+                if (index[0] >= dwVertices || index[1] >= dwVertices || index[2] >= dwVertices)
+                    return "face points to a missing vertex";
+            }
+            return nullptr;
+        }
+        unsigned short usSpheres = 0, usBoxes = 0, usFaces = 0;
+        unsigned char  ucLines = 0;
+        DWORD          dwFlags = 0, dwSpheres = 0, dwBoxes = 0, dwLines = 0, dwVertices = 0, dwFaces = 0, dwStart = 0;
+        if (!ColRead(pData, dwSize, 0x28, usSpheres) || !ColRead(pData, dwSize, 0x2A, usBoxes) || !ColRead(pData, dwSize, 0x2C, usFaces) ||
+            !ColRead(pData, dwSize, 0x2E, ucLines) || !ColRead(pData, dwSize, 0x30, dwFlags) || !ColRead(pData, dwSize, 0x34, dwSpheres) ||
+            !ColRead(pData, dwSize, 0x38, dwBoxes) || !ColRead(pData, dwSize, 0x3C, dwLines) || !ColRead(pData, dwSize, 0x40, dwVertices) ||
+            !ColRead(pData, dwSize, 0x44, dwFaces))
+            return "header ends too early";
+        if (!ColSpan(dwSize, dwSpheres, uint64_t(usSpheres) * 20, dwStart))
+            return "spheres outside the file";
+        if (!ColSpan(dwSize, dwBoxes, uint64_t(usBoxes) * 28, dwStart))
+            return "boxes outside the file";
+        if (!ColSpan(dwSize, dwLines, uint64_t(ucLines) * 24, dwStart))
+            return "lines outside the file";
+        if (const char* szFaces = ColFacesDamage(pData, dwSize, dwFaces, usFaces, dwVertices))
+            return szFaces;
+        if ((dwFlags & COL_FLAG_FACE_GROUPS) && usFaces)
+        {
+            DWORD dwFaceStart = dwFaces - COL_STRUCT_START, dwGroups = 0;
+            if (dwFaceStart < 4 || !ColRead(pData, dwSize, dwFaceStart - 4, dwGroups) || uint64_t(dwGroups) * sizeof(SFaceGroup) > dwFaceStart - 4)
+                return "face groups outside the file";
+        }
+        if (cVersion == '3')
+        {
+            DWORD dwShadowFaces = 0, dwShadowVertices = 0, dwShadowFaceOffset = 0;
+            if (!ColRead(pData, dwSize, 0x4C, dwShadowFaces) || !ColRead(pData, dwSize, 0x50, dwShadowVertices) ||
+                !ColRead(pData, dwSize, 0x54, dwShadowFaceOffset))
+                return "header ends too early";
+            if (dwShadowFaces > 65535)
+                return "too many shadow faces";
+            if (const char* szShadow = ColFacesDamage(pData, dwSize, dwShadowFaceOffset, dwShadowFaces, dwShadowVertices))
+                return szShadow;
+        }
+        return nullptr;
+    }
+}
+
 CColModel* CRenderWareSA::ReadCOL(const SString& buffer)
 {
     if (buffer.size() < sizeof(ColModelFileHeader) + 16)
@@ -439,10 +896,43 @@ CColModel* CRenderWareSA::ReadCOL(const SString& buffer)
     // Load the col model
     if (header.version[0] == 'C' && header.version[1] == 'O' && header.version[2] == 'L')
     {
+        constexpr DWORD COL_FILE_INFO_SIZE = sizeof(header.version) + sizeof(header.size);
+        constexpr DWORD COL_MODEL_NAME_SIZE = sizeof(header.name);
+        constexpr DWORD GTA_COL2_HEADER_SIZE = 0x4C;
+        constexpr DWORD GTA_COL3_HEADER_SIZE = 0x58;
+
+        // GTA trusts the declared size when reading its version header and copying data. COL archives can contain trailing entries, so require the first entry
+        // to fit rather than requiring it to consume the entire buffer.
+        const uint64_t totalSize = static_cast<uint64_t>(header.size) + COL_FILE_INFO_SIZE;
+        if (header.size < COL_MODEL_NAME_SIZE || totalSize > buffer.size())
+            return NULL;
+
+        const DWORD dataSize = header.size - COL_MODEL_NAME_SIZE;
+        if ((header.version[3] == '2' && dataSize < GTA_COL2_HEADER_SIZE) || (header.version[3] == '3' && dataSize < GTA_COL3_HEADER_SIZE))
+            return NULL;
+
         unsigned char* pModelData = (unsigned char*)buffer.data() + sizeof(ColModelFileHeader);
+
+        if (header.version[3] == 'L' || header.version[3] == '2' || header.version[3] == '3')
+        {
+            if (const char* szDamage = ColDamage(pModelData, dataSize, header.version[3]))
+            {
+                m_strLastLoadError = SString("the COL is damaged: %s", szDamage);
+                return NULL;
+            }
+        }
 
         // Create a new CColModel
         CColModelSA* pColModel = new CColModelSA();
+
+        std::vector<unsigned char> grouped;
+        DWORD                      dwLoadSize = dataSize;
+        if ((header.version[3] == '2' && CColFaceGrouper::Build(pModelData, dataSize, GTA_COL2_HEADER_SIZE, grouped)) ||
+            (header.version[3] == '3' && CColFaceGrouper::Build(pModelData, dataSize, GTA_COL3_HEADER_SIZE, grouped)))
+        {
+            pModelData = grouped.data();
+            dwLoadSize = static_cast<DWORD>(grouped.size());
+        }
 
         if (header.version[3] == 'L')
         {
@@ -450,11 +940,11 @@ CColModel* CRenderWareSA::ReadCOL(const SString& buffer)
         }
         else if (header.version[3] == '2')
         {
-            LoadCollisionModelVer2(pModelData, header.size - 0x18, pColModel->GetInterface(), NULL);
+            LoadCollisionModelVer2(pModelData, dwLoadSize, pColModel->GetInterface(), NULL);
         }
         else if (header.version[3] == '3')
         {
-            LoadCollisionModelVer3(pModelData, header.size - 0x18, pColModel->GetInterface(), NULL);
+            LoadCollisionModelVer3(pModelData, dwLoadSize, pColModel->GetInterface(), NULL);
         }
 
         // Return the collision model
@@ -611,7 +1101,145 @@ void CRenderWareSA::ReplaceCollisions(CColModel* pCol, unsigned short usModelID)
 void CRenderWareSA::DestroyDFF(RpClump* pClump)
 {
     if (pClump)
-        RpClumpDestroy(pClump);
+        m_ClumpDestroyQueue.push_back(pClump);
+}
+
+void CRenderWareSA::DrainDestroyQueue(TIMEUS uiBudgetUs)
+{
+    const TIMEUS uiBegin = GetTimeUs();
+    while (!m_TextureDestroyQueue.empty() || !m_ClumpDestroyQueue.empty())
+    {
+        if (!m_ClumpDestroyQueue.empty())
+        {
+            RpClump* pClump = m_ClumpDestroyQueue.front();
+            m_ClumpDestroyQueue.pop_front();
+            RpClumpDestroy(pClump);
+        }
+        if (!m_TextureDestroyQueue.empty())
+        {
+            RwTexture* pTex = m_TextureDestroyQueue.front();
+            m_TextureDestroyQueue.pop_front();
+            RwTextureDestroy(pTex);
+        }
+        if (static_cast<TIMEUS>(GetTimeUs() - uiBegin) >= uiBudgetUs)
+            return;
+    }
+}
+
+void CRenderWareSA::PulseDestroyQueue()
+{
+    const size_t uiLeft = m_TextureDestroyQueue.size() + m_ClumpDestroyQueue.size();
+    if (uiLeft)
+        DrainDestroyQueue(1000 + std::min<TIMEUS>(uiLeft / 4, 2000));
+    CmlMemoryGuard();
+}
+
+void CRenderWareSA::CmlMemoryGuard()
+{
+    constexpr unsigned long long MB = 1024 * 1024;
+    const DWORD                  dwNow = static_cast<DWORD>(GetTickCount32());
+    if (dwNow - m_dwCmlGuardAt < 2000)
+        return;
+    m_dwCmlGuardAt = dwNow;
+    MEMORYSTATUSEX status = {sizeof(status)};
+    if (!GlobalMemoryStatusEx(&status))
+        return;
+    const unsigned long long ullFree = status.ullAvailVirtual;
+    if (m_uiCmlCapBytes)
+    {
+        if (ullFree >= 640 * MB)
+        {
+            m_uiCmlCapBytes = 0;
+            g_pCore->SetCmlStreamingCap(0);
+        }
+        else if (ullFree < 192 * MB && dwNow - m_dwCmlCapAt >= 30000 && m_uiCmlCapBytes > 160 * MB)
+        {
+            m_uiCmlCapBytes = std::max<size_t>(160 * MB, m_uiCmlCapBytes - 48 * MB);
+            m_dwCmlCapAt = dwNow;
+            g_pCore->SetCmlStreamingCap(m_uiCmlCapBytes);
+        }
+        return;
+    }
+    if (ullFree >= 288 * MB)
+        return;
+    DrainDestroyQueue(200000);
+    const size_t uiLimit = *reinterpret_cast<DWORD*>(0x8A5A80);
+    const size_t uiBase = std::min<size_t>(uiLimit, pGame->GetStreaming()->GetMemoryUsed());
+    const size_t uiCap = std::max<size_t>(192 * MB, uiBase - std::min<size_t>(uiBase / 5, 64 * MB));
+    if (uiCap >= uiLimit)
+        return;
+    m_uiCmlCapBytes = uiCap;
+    m_dwCmlCapAt = dwNow;
+    g_pCore->SetCmlStreamingCap(uiCap);
+    if (dwNow - m_dwCmlGuardSaidAt > 600000 || !m_dwCmlGuardSaidAt)
+    {
+        m_dwCmlGuardSaidAt = dwNow;
+        g_pCore->ChatEchoColor(SString("Grze kończy się pamięć, więc ograniczyłem pamięć na modele do %u MB. Jeśli gra zacznie się ciąć, wyjdź i wejdź ponownie na serwer.", static_cast<uint>(uiCap / MB)).c_str(), 255, 168, 0);
+    }
+}
+
+namespace
+{
+    bool CanCommit(const MEMORYSTATUSEX& status)
+    {
+        constexpr DWORD MB = 1024 * 1024;
+        if (status.ullAvailPageFile >= 512 * MB)
+            return true;
+        HANDLE hProbe = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE | SEC_COMMIT, 0, 256 * MB, nullptr);
+        if (!hProbe)
+            return false;
+        CloseHandle(hProbe);
+        return true;
+    }
+}
+
+bool CRenderWareSA::MakeRoomForLoad()
+{
+    constexpr unsigned long long MB = 1024 * 1024;
+    m_strLastLoadError.clear();
+    constexpr uint MIN_FREE_VIDEO_MB = 512;
+    MEMORYSTATUSEX               status = {sizeof(status)};
+    if (!GlobalMemoryStatusEx(&status))
+        return true;
+
+    if (!m_TextureDestroyQueue.empty() || !m_ClumpDestroyQueue.empty())
+    {
+        DrainDestroyQueue(status.ullAvailVirtual < 512 * MB || !CanCommit(status) ? 60000000 : 2000);
+        GlobalMemoryStatusEx(&status);
+    }
+
+    if (!CanCommit(status))
+    {
+        m_strLastLoadError = SString("system memory is full: %u MB left", static_cast<uint>(status.ullAvailPageFile / MB));
+        return false;
+    }
+    if (status.ullAvailVirtual < 192 * MB)
+    {
+        m_strLastLoadError = SString("game memory is full: %u MB left", static_cast<uint>(status.ullAvailVirtual / MB));
+        return false;
+    }
+    uint uiVideoFree;
+    if (VideoMemory::GetFreeMegabytes(uiVideoFree) && uiVideoFree < MIN_FREE_VIDEO_MB)
+    {
+        m_strLastLoadError = SString("video memory is full: %u MB left", uiVideoFree);
+        return false;
+    }
+
+    if (status.ullAvailVirtual >= 512 * MB)
+        return true;
+
+    MEMORY_BASIC_INFORMATION info{};
+    for (uintptr_t uiAddress = 0x10000; VirtualQuery(reinterpret_cast<void*>(uiAddress), &info, sizeof(info));)
+    {
+        if (info.State == MEM_FREE && info.RegionSize >= 16 * MB)
+            return true;
+        const uintptr_t uiNext = reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize;
+        if (uiNext <= uiAddress)
+            break;
+        uiAddress = uiNext;
+    }
+    m_strLastLoadError = "game memory is full: no free 16 MB block";
+    return false;
 }
 
 // Destroys a TXD instance
@@ -627,7 +1255,9 @@ void CRenderWareSA::DestroyTexture(RwTexture* pTex)
     if (pTex)
     {
         ScriptRemovedTexture(pTex);
-        RwTextureDestroy(pTex);
+        if (pTex->txd)
+            RwTexDictionaryRemoveTexture(pTex->txd, pTex);
+        m_TextureDestroyQueue.push_back(pTex);
     }
 }
 
@@ -710,6 +1340,9 @@ ushort CRenderWareSA::GetTXDIDForModelID(ushort usModelID)
     if (usModelID >= pGame->GetBaseIDforTXD() && usModelID < pGame->GetBaseIDforCOL())
     {
         // Get global TXD ID instead
+        if (!pGame->GetModelInfo(usModelID))
+            return 0;
+
         return usModelID - pGame->GetBaseIDforTXD();
     }
     else
@@ -888,6 +1521,8 @@ void CRenderWareSA::GetTxdTextures(std::vector<RwTexture*>& outTextureList, RwTe
 ////////////////////////////////////////////////////////////////
 bool CRenderWareSA::StaticGetTextureCB(RwTexture* texture, std::vector<RwTexture*>* pTextureList)
 {
+    if (!texture || pTextureList->size() >= 4096)
+        return false;
     pTextureList->push_back(texture);
     return true;
 }
@@ -909,18 +1544,8 @@ const char* CRenderWareSA::GetTextureName(CD3DDUMMY* pD3DData)
     return "";
 }
 
-//
-// CFastHashMap functions
-//
-CD3DDUMMY* GetEmptyMapKey(CD3DDUMMY**)
-{
-    return FAKE_D3DTEXTURE_EMPTY_KEY;
-}
-
-CD3DDUMMY* GetDeletedMapKey(CD3DDUMMY**)
-{
-    return FAKE_D3DTEXTURE_DELETED_KEY;
-}
+// Note: GetEmptyMapKey/GetDeletedMapKey for CD3DDUMMY* are now declared in CRenderWareSA.ShaderSupport.h
+// to ensure they are visible before CFastHashMap<CD3DDUMMY*, ...> template instantiatin
 
 RwFrame* CRenderWareSA::GetFrameFromName(RpClump* pRoot, SString strName)
 {

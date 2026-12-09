@@ -64,6 +64,9 @@ LUA_API void lua_registerPostCallHook ( lua_PostCallHook f );
 typedef int (*lua_UndumpHook) ( const char* p, size_t n );
 LUA_API void lua_registerUndumpHook ( lua_UndumpHook f );
 
+typedef void (*lua_GCHook) ( lua_State* L, int bBegin );
+LUA_API void lua_registerGCHook ( lua_GCHook f );
+
 /*
 ** functions that read/write blocks when loading/dumping Lua chunks
 */

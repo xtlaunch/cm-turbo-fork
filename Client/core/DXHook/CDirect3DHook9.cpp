@@ -10,6 +10,8 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "../CmlStartTimer.h"
+#include "CCmlSettings.h"
 #include "CDirect3DHook9.h"
 #include <SharedUtil.Detours.h>
 
@@ -80,6 +82,9 @@ IDirect3D9* CDirect3DHook9::API_Direct3DCreate9(UINT SDKVersion)
     if (!CCore::GetSingleton().AreModulesLoaded())
     {
         CCore::GetSingleton().SetModulesLoaded(true);
+        CmlStartMark("przed dodatkami");
+        CCmlSettings::LoadAddons();
+        CmlStartMark("dodatki wczytane");
         CCore::GetSingleton().CreateNetwork();
         CCore::GetSingleton().CreateGame();
         CCore::GetSingleton().CreateMultiplayer();
@@ -115,7 +120,15 @@ IDirect3D9* CDirect3DHook9::API_Direct3DCreate9(UINT SDKVersion)
 
     // Create our interface.
     WriteDebugEvent("Calling Direct3DCreate9");
-    IDirect3D9* pDirect3D9 = pThis->m_pfnDirect3DCreate9(SDKVersion);
+    auto pfnCreate = pThis->m_pfnDirect3DCreate9;
+    if (void* pDxvk = CCmlSettings::DxvkCreate9Proc())
+        pfnCreate = reinterpret_cast<decltype(pfnCreate)>(pDxvk);
+    IDirect3D9* pDirect3D9 = pfnCreate(SDKVersion);
+    if (!pDirect3D9 && pfnCreate != pThis->m_pfnDirect3DCreate9)
+    {
+        WriteDebugEvent("CM Turbo: DXVK nie utworzyl Direct3D, zwykla grafika");
+        pDirect3D9 = pThis->m_pfnDirect3DCreate9(SDKVersion);
+    }
 
     if (!pDirect3D9)
     {

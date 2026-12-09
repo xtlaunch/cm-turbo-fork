@@ -26,6 +26,7 @@ SString             CLuaMain::ms_strExpectedUndumpHash;
 #include "luascripts/coroutine_debug.lua.h"
 #include "luascripts/exports.lua.h"
 #include "luascripts/inspect.lua.h"
+#include <luascripts/eventhandler_globals.lua.h>
 
 CLuaMain::CLuaMain(CLuaManager* pLuaManager, CResource* pResourceOwner, bool bEnableOOP)
 {
@@ -187,6 +188,15 @@ void CLuaMain::LoadEmbeddedScripts()
     LoadScript(EmbeddedLuaCode::exports);
     LoadScript(EmbeddedLuaCode::coroutine_debug);
     LoadScript(EmbeddedLuaCode::inspect);
+
+    LoadScript(EmbeddedLuaCode::SetEventHandlerGlobals);
+    lua_getglobal(m_luaVM, "SetEventHandlerGlobals");
+
+    m_eventHandlerGlobalsFuncRef = lua_ref(m_luaVM, true);
+
+    lua_pushnil(m_luaVM);
+    lua_setglobal(m_luaVM, "SetEventHandlerGlobals");
+
     DECLARE_PROFILER_SECTION(OnPostLoadScript)
 }
 
@@ -517,8 +527,78 @@ const SString& CLuaMain::GetFunctionTag(int iLuaFunction)
 // lua_pcall call wrapper
 //
 ///////////////////////////////////////////////////////////////
+static lua_State* ms_pCmlState = nullptr;
+static CLuaMain*  ms_pCmlMain = nullptr;
+
+namespace
+{
+    struct SCmlRunning
+    {
+        SCmlRunning(CLuaMain* pMain, lua_State* L) : m_pState(ms_pCmlState), m_pMain(ms_pCmlMain)
+        {
+            ms_pCmlState = L;
+            ms_pCmlMain = pMain;
+        }
+        ~SCmlRunning()
+        {
+            ms_pCmlState = m_pState;
+            ms_pCmlMain = m_pMain;
+        }
+        lua_State* m_pState;
+        CLuaMain*  m_pMain;
+    };
+
+    unsigned int CmlPut(char* szOut, unsigned int uiAt, unsigned int uiSize, const char* szIn, unsigned int uiMax)
+    {
+        for (unsigned int i = 0; szIn && szIn[i] && i < uiMax && uiAt + 1 < uiSize; ++i)
+        {
+            const unsigned char c = static_cast<unsigned char>(szIn[i]);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/' || c == 92)
+                szOut[uiAt++] = static_cast<char>(c);
+        }
+        szOut[uiAt] = 0;
+        return uiAt;
+    }
+}
+
+bool CLuaMain::CmlProbe(char* szOut, unsigned int uiSize, bool bLive)
+{
+    szOut[0] = 0;
+    lua_State* L = ms_pCmlState;
+    if (!L || !ms_pCmlMain || uiSize < 256)
+        return false;
+    unsigned int uiAt = CmlPut(szOut, 0, uiSize, "zasob", 16);
+    szOut[uiAt++] = '=';
+    uiAt = CmlPut(szOut, uiAt, uiSize, ms_pCmlMain->GetScriptName(), 64);
+    szOut[uiAt++] = 10;
+    szOut[uiAt] = 0;
+    for (int iLevel = 0; iLevel < 8 && uiAt + 200 < uiSize; ++iLevel)
+    {
+        lua_Debug info;
+        memset(&info, 0, sizeof(info));
+        if (lua_getstack(L, iLevel, &info) == 0 || lua_getinfo(L, bLive && iLevel == 0 ? "Sn" : "Sln", &info) == 0)
+            break;
+        if (bLive && iLevel == 0)
+            info.currentline = info.what && info.what[0] == 'C' ? -1 : info.linedefined;
+        uiAt = CmlPut(szOut, uiAt, uiSize, "lua", 8);
+        szOut[uiAt++] = '=';
+        const bool bNative = info.what && info.what[0] == 'C';
+        uiAt = CmlPut(szOut, uiAt, uiSize, bNative ? "MTA" : info.short_src[0] == 91 ? "loadstring" : info.short_src, 64);
+        szOut[uiAt++] = ' ';
+        char szLine[12];
+        _itoa_s(info.currentline, szLine, 10);
+        uiAt = CmlPut(szOut, uiAt, uiSize, szLine, 11);
+        szOut[uiAt++] = ' ';
+        uiAt = CmlPut(szOut, uiAt, uiSize, info.name ? info.name : "-", 48);
+        szOut[uiAt++] = 10;
+        szOut[uiAt] = 0;
+    }
+    return true;
+}
+
 int CLuaMain::PCall(lua_State* L, int nargs, int nresults, int errfunc)
 {
+    SCmlRunning running(this, L);
     TIMING_CHECKPOINT("+pcall");
     g_pClientGame->ChangeFloatPrecision(true);
     g_pClientGame->GetScriptDebugging()->PushLuaMain(this);
@@ -568,4 +648,13 @@ int CLuaMain::OnUndump(const char* p, size_t n)
         return 0;
     }
     return 1;
+}
+
+int CLuaMain::CmlProfTag()
+{
+    if (!g_pClientGame || !g_pClientGame->GetDevelopmentMode())
+        return g_pCore->CmlProfTag("");
+    if (m_iCmlProfTag < 0)
+        m_iCmlProfTag = g_pCore->CmlProfTag(m_strScriptName.c_str());
+    return m_iCmlProfTag;
 }

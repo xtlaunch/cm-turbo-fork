@@ -8193,8 +8193,17 @@ bool CStaticFunctionDefinitions::GetSoundProperties(CClientSound& Sound, float& 
     return true;
 }
 
+static bool IsValidFFTBandCount(int iLength, int iBands)
+{
+    // BASS provides iLength / 2 spectrum values, so additional bands cannot be populated without reading beyond the FFT data.
+    return iBands >= 0 && iBands <= iLength / 2;
+}
+
 float* CStaticFunctionDefinitions::GetSoundFFTData(CClientSound& Sound, int iLength, int iBands)
 {
+    if (!IsValidFFTBandCount(iLength, iBands))
+        return nullptr;
+
     // Get our FFT Data
     float* fData = Sound.GetFFTData(iLength);
     if (iBands != 0 && fData != NULL)
@@ -8250,6 +8259,9 @@ float* CStaticFunctionDefinitions::GetSoundFFTData(CClientSound& Sound, int iLen
 
 float* CStaticFunctionDefinitions::GetSoundFFTData(CClientPlayer& Player, int iLength, int iBands)
 {
+    if (!IsValidFFTBandCount(iLength, iBands))
+        return nullptr;
+
     CClientPlayerVoice* pVoice = Player.GetVoice();
     if (pVoice != NULL && Player.GetVoice()->IsActive())
     {
@@ -8932,6 +8944,10 @@ bool CStaticFunctionDefinitions::SetVehicleHandling(CClientVehicle* pVehicle, Ha
     {
         if (SetEntryHandling(pEntry, eProperty, ucValue))
         {
+            CModelInfo* pModelInfo = g_pGame->GetModelInfo(pVehicle->GetModel());
+            if (!pModelInfo || !pModelInfo->IsLoaded())
+                return false;
+
             pVehicle->ApplyHandling();
             return true;
         }
@@ -8949,6 +8965,10 @@ bool CStaticFunctionDefinitions::SetVehicleHandling(CClientVehicle* pVehicle, Ha
     {
         if (SetEntryHandling(pEntry, eProperty, uiValue))
         {
+            CModelInfo* pModelInfo = g_pGame->GetModelInfo(pVehicle->GetModel());
+            if (!pModelInfo || !pModelInfo->IsLoaded())
+                return false;
+
             pVehicle->ApplyHandling();
             return true;
         }
@@ -8966,6 +8986,10 @@ bool CStaticFunctionDefinitions::SetVehicleHandling(CClientVehicle* pVehicle, Ha
     {
         if (SetEntryHandling(pEntry, eProperty, fValue))
         {
+            CModelInfo* pModelInfo = g_pGame->GetModelInfo(pVehicle->GetModel());
+            if (!pModelInfo || !pModelInfo->IsLoaded())
+                return false;
+
             pVehicle->ApplyHandling();
             return true;
         }
@@ -8983,6 +9007,10 @@ bool CStaticFunctionDefinitions::SetVehicleHandling(CClientVehicle* pVehicle, Ha
     {
         if (SetEntryHandling(pEntry, eProperty, strValue))
         {
+            CModelInfo* pModelInfo = g_pGame->GetModelInfo(pVehicle->GetModel());
+            if (!pModelInfo || !pModelInfo->IsLoaded())
+                return false;
+
             pVehicle->ApplyHandling();
             return true;
         }
@@ -9000,6 +9028,10 @@ bool CStaticFunctionDefinitions::SetVehicleHandling(CClientVehicle* pVehicle, Ha
     {
         if (SetEntryHandling(pEntry, eProperty, vecValue))
         {
+            CModelInfo* pModelInfo = g_pGame->GetModelInfo(pVehicle->GetModel());
+            if (!pModelInfo || !pModelInfo->IsLoaded())
+                return false;
+
             pVehicle->ApplyHandling();
             return true;
         }
@@ -9058,6 +9090,10 @@ bool CStaticFunctionDefinitions::ResetVehicleHandling(CClientVehicle* pVehicle)
             pEntry->SetSuspensionUpperLimit(pEntry->GetSuspensionLowerLimit() - 0.1f);
     }
 
+    CModelInfo* pModelInfo = g_pGame->GetModelInfo(pVehicle->GetModel());
+    if (!pModelInfo || !pModelInfo->IsLoaded())
+        return false;
+
     pVehicle->ApplyHandling();
 
     return true;
@@ -9106,6 +9142,10 @@ bool CStaticFunctionDefinitions::ResetVehicleHandlingProperty(CClientVehicle* pV
         {
             return false;
         }
+
+        CModelInfo* pModelInfo = g_pGame->GetModelInfo(pVehicle->GetModel());
+        if (!pModelInfo || !pModelInfo->IsLoaded())
+            return false;
 
         pVehicle->ApplyHandling();
 

@@ -39,6 +39,7 @@ private:
     WNDPROC      m_HookedWindowProc;
     HWND         m_HookedWindowHandle;
     bool         m_bRefreshMsgQueueEnabled;
+    bool         m_bInsideRefresh = false;
     POINT        m_MoveOffset;
     HWND         m_MovementDummyWindow;
 

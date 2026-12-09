@@ -22,6 +22,9 @@ public:
     typedef CIFPAnimations::SAnimation                           SAnimation;
     typedef std::map<DWORD, std::unique_ptr<CAnimBlendSequence>> SequenceMapType;
 
+    static constexpr std::int32_t CML_IFP_MAX_FRAMES = 1000000;
+    static constexpr std::int32_t CML_IFP_MAX_OBJECTS = 4096;
+
     struct SBase
     {
         char          FourCC[4];
@@ -205,6 +208,7 @@ public:
     bool IsUnloading() { return m_bUnloading; }
 
     bool Load(SString blockName, bool isRawData, SString input);
+    bool CmlDamaged() const noexcept { return m_bCmlDamaged; }
 
     const SString&      GetBlockName() { return m_strBlockName; }
     const unsigned int& GetBlockNameHash() { return m_u32Hashkey; }
@@ -281,6 +285,7 @@ private:
     unsigned int                    m_u32Hashkey;
     std::vector<SAnimation>*        m_pVecAnimations;
     bool                            m_bVersion1;
+    bool                            m_bCmlDamaged = false;
     bool                            m_bUnloading;
     CAnimManager*                   m_pAnimManager;
 

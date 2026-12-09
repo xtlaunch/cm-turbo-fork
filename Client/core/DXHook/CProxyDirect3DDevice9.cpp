@@ -10,8 +10,10 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "CCmlFrameProf.h"
 #include "CProxyComHelpers.h"
 #include "ComPtrValidation.h"
+#include "CWorldUpscale.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -628,61 +630,73 @@ HRESULT CProxyDirect3DDevice9::TestCooperativeLevel()
 
 UINT CProxyDirect3DDevice9::GetAvailableTextureMem()
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetAvailableTextureMem();
 }
 
 HRESULT CProxyDirect3DDevice9::EvictManagedResources()
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->EvictManagedResources();
 }
 
 HRESULT CProxyDirect3DDevice9::GetDirect3D(IDirect3D9** ppD3D9)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetDirect3D(ppD3D9);
 }
 
 HRESULT CProxyDirect3DDevice9::GetDeviceCaps(D3DCAPS9* pCaps)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetDeviceCaps(pCaps);
 }
 
 HRESULT CProxyDirect3DDevice9::GetDisplayMode(UINT iSwapChain, D3DDISPLAYMODE* pMode)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetDisplayMode(iSwapChain, pMode);
 }
 
 HRESULT CProxyDirect3DDevice9::GetCreationParameters(D3DDEVICE_CREATION_PARAMETERS* pParameters)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetCreationParameters(pParameters);
 }
 
 HRESULT CProxyDirect3DDevice9::SetCursorProperties(UINT XHotSpot, UINT YHotSpot, IDirect3DSurface9* pCursorBitmap)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->SetCursorProperties(XHotSpot, YHotSpot, pCursorBitmap);
 }
 
 void CProxyDirect3DDevice9::SetCursorPosition(int X, int Y, DWORD Flags)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     m_pDevice->SetCursorPosition(X, Y, Flags);
 }
 
 BOOL CProxyDirect3DDevice9::ShowCursor(BOOL bShow)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->ShowCursor(bShow);
 }
 
 HRESULT CProxyDirect3DDevice9::CreateAdditionalSwapChain(D3DPRESENT_PARAMETERS* pPresentationParameters, IDirect3DSwapChain9** pSwapChain)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::CreateAdditionalSwapChainGuarded(m_pDevice, pPresentationParameters, pSwapChain);
 }
 
 HRESULT CProxyDirect3DDevice9::GetSwapChain(UINT iSwapChain, IDirect3DSwapChain9** pSwapChain)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetSwapChain(iSwapChain, pSwapChain);
 }
 
 UINT CProxyDirect3DDevice9::GetNumberOfSwapChains()
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetNumberOfSwapChains();
 }
 
@@ -1036,6 +1050,59 @@ HRESULT CProxyDirect3DDevice9::Reset(D3DPRESENT_PARAMETERS* pPresentationParamet
     return hResult;
 }
 
+namespace
+{
+    IDirect3DQuery9*  g_pCmlLatencyQuery[2] = {};
+    IDirect3DDevice9* g_pCmlLatencyDevice = nullptr;
+    int               g_iCmlLatencySlot = 0;
+
+    void CmlLatencyRelease()
+    {
+        for (IDirect3DQuery9*& pQuery : g_pCmlLatencyQuery)
+            SAFE_RELEASE(pQuery);
+        g_pCmlLatencyDevice = nullptr;
+    }
+
+    void CmlLowLatency(IDirect3DDevice9* pDevice)
+    {
+        if (!CVARS_GET_VALUE<bool>("cml_low_latency"))
+        {
+            if (g_pCmlLatencyDevice)
+                CmlLatencyRelease();
+            return;
+        }
+        if (g_pCmlLatencyDevice != pDevice)
+        {
+            CmlLatencyRelease();
+            for (IDirect3DQuery9*& pQuery : g_pCmlLatencyQuery)
+                if (FAILED(pDevice->CreateQuery(D3DQUERYTYPE_EVENT, &pQuery)))
+                {
+                    CmlLatencyRelease();
+                    return;
+                }
+            g_pCmlLatencyDevice = pDevice;
+        }
+        IDirect3DQuery9* pNow = g_pCmlLatencyQuery[g_iCmlLatencySlot];
+        g_iCmlLatencySlot ^= 1;
+        IDirect3DQuery9* pPrev = g_pCmlLatencyQuery[g_iCmlLatencySlot];
+        pNow->Issue(D3DISSUE_END);
+        const DWORD dwStart = static_cast<DWORD>(GetTickCount32());
+        while (true)
+        {
+            const HRESULT hr = pPrev->GetData(nullptr, 0, D3DGETDATA_FLUSH);
+            if (hr != S_FALSE)
+            {
+                if (FAILED(hr))
+                    CmlLatencyRelease();
+                break;
+            }
+            if (static_cast<DWORD>(GetTickCount32()) - dwStart > 40)
+                break;
+            SwitchToThread();
+        }
+    }
+}
+
 HRESULT CProxyDirect3DDevice9::Present(CONST RECT* pSourceRect, CONST RECT* pDestRect, HWND hDestWindowOverride, CONST RGNDATA* pDirtyRegion)
 {
     static thread_local bool s_inPresent = false;
@@ -1071,7 +1138,14 @@ HRESULT CProxyDirect3DDevice9::Present(CONST RECT* pSourceRect, CONST RECT* pDes
     }
 
     TIMING_GRAPH("Present");
+    CCmlFrameProf::Begin(CCmlFrameProf::PRESENT, -1);
     HRESULT hr = CDirect3DEvents9::PresentGuarded(m_pDevice, pSourceRect, pDestRect, hDestWindowOverride, pDirtyRegion);
+    CCmlFrameProf::End();
+    CCmlFrameProf::FrameEnd();
+    if (SUCCEEDED(hr))
+        CmlLowLatency(m_pDevice);
+    else
+        CmlLatencyRelease();
     TIMING_GRAPH("PostPresent");
     return hr;
 }
@@ -1083,21 +1157,25 @@ HRESULT CProxyDirect3DDevice9::PresentWithoutProxy(CONST RECT* pSourceRect, CONS
 
 HRESULT CProxyDirect3DDevice9::GetBackBuffer(UINT iSwapChain, UINT iBackBuffer, D3DBACKBUFFER_TYPE Type, IDirect3DSurface9** ppBackBuffer)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetBackBuffer(iSwapChain, iBackBuffer, Type, ppBackBuffer);
 }
 
 HRESULT CProxyDirect3DDevice9::GetRasterStatus(UINT iSwapChain, D3DRASTER_STATUS* pRasterStatus)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetRasterStatus(iSwapChain, pRasterStatus);
 }
 
 HRESULT CProxyDirect3DDevice9::SetDialogBoxMode(BOOL bEnableDialogs)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->SetDialogBoxMode(bEnableDialogs);
 }
 
 VOID CProxyDirect3DDevice9::SetGammaRamp(UINT iSwapChain, DWORD Flags, CONST D3DGAMMARAMP* pRamp)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     // Validate inputs first
     if (!pRamp)
     {
@@ -1245,48 +1323,56 @@ void CProxyDirect3DDevice9::ApplyBorderlessPresentationTuning()
 
 VOID CProxyDirect3DDevice9::GetGammaRamp(UINT iSwapChain, D3DGAMMARAMP* pRamp)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetGammaRamp(iSwapChain, pRamp);
 }
 
 HRESULT CProxyDirect3DDevice9::CreateTexture(UINT Width, UINT Height, UINT Levels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, IDirect3DTexture9** ppTexture,
                                              HANDLE* pSharedHandle)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::CreateTexture(m_pDevice, Width, Height, Levels, Usage, Format, Pool, ppTexture, pSharedHandle);
 }
 
 HRESULT CProxyDirect3DDevice9::CreateVolumeTexture(UINT Width, UINT Height, UINT Depth, UINT Levels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool,
                                                    IDirect3DVolumeTexture9** ppVolumeTexture, HANDLE* pSharedHandle)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::CreateVolumeTextureGuarded(m_pDevice, Width, Height, Depth, Levels, Usage, Format, Pool, ppVolumeTexture, pSharedHandle);
 }
 
 HRESULT CProxyDirect3DDevice9::CreateCubeTexture(UINT EdgeLength, UINT Levels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool,
                                                  IDirect3DCubeTexture9** ppCubeTexture, HANDLE* pSharedHandle)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::CreateCubeTextureGuarded(m_pDevice, EdgeLength, Levels, Usage, Format, Pool, ppCubeTexture, pSharedHandle);
 }
 
 HRESULT CProxyDirect3DDevice9::CreateVertexBuffer(UINT Length, DWORD Usage, DWORD FVF, D3DPOOL Pool, IDirect3DVertexBuffer9** ppVertexBuffer,
                                                   HANDLE* pSharedHandle)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::CreateVertexBuffer(m_pDevice, Length, Usage, FVF, Pool, ppVertexBuffer, pSharedHandle);
 }
 
 HRESULT CProxyDirect3DDevice9::CreateIndexBuffer(UINT Length, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, IDirect3DIndexBuffer9** ppIndexBuffer,
                                                  HANDLE* pSharedHandle)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::CreateIndexBuffer(m_pDevice, Length, Usage, Format, Pool, ppIndexBuffer, pSharedHandle);
 }
 
 HRESULT CProxyDirect3DDevice9::CreateRenderTarget(UINT Width, UINT Height, D3DFORMAT Format, D3DMULTISAMPLE_TYPE MultiSample, DWORD MultisampleQuality,
                                                   BOOL Lockable, IDirect3DSurface9** ppSurface, HANDLE* pSharedHandle)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::CreateRenderTargetGuarded(m_pDevice, Width, Height, Format, MultiSample, MultisampleQuality, Lockable, ppSurface, pSharedHandle);
 }
 
 HRESULT CProxyDirect3DDevice9::CreateDepthStencilSurface(UINT Width, UINT Height, D3DFORMAT Format, D3DMULTISAMPLE_TYPE MultiSample, DWORD MultisampleQuality,
                                                          BOOL Discard, IDirect3DSurface9** ppSurface, HANDLE* pSharedHandle)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::CreateDepthStencilSurfaceGuarded(m_pDevice, Width, Height, Format, MultiSample, MultisampleQuality, Discard, ppSurface,
                                                               pSharedHandle);
 }
@@ -1294,27 +1380,32 @@ HRESULT CProxyDirect3DDevice9::CreateDepthStencilSurface(UINT Width, UINT Height
 HRESULT CProxyDirect3DDevice9::UpdateSurface(IDirect3DSurface9* pSourceSurface, CONST RECT* pSourceRect, IDirect3DSurface9* pDestinationSurface,
                                              CONST POINT* pDestPoint)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::UpdateSurfaceGuarded(m_pDevice, pSourceSurface, pSourceRect, pDestinationSurface, pDestPoint);
 }
 
 HRESULT CProxyDirect3DDevice9::UpdateTexture(IDirect3DBaseTexture9* pSourceTexture, IDirect3DBaseTexture9* pDestinationTexture)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::UpdateTextureGuarded(m_pDevice, pSourceTexture, pDestinationTexture);
 }
 
 HRESULT CProxyDirect3DDevice9::GetRenderTargetData(IDirect3DSurface9* pRenderTarget, IDirect3DSurface9* pDestSurface)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::GetRenderTargetDataGuarded(m_pDevice, pRenderTarget, pDestSurface);
 }
 
 HRESULT CProxyDirect3DDevice9::GetFrontBufferData(UINT iSwapChain, IDirect3DSurface9* pDestSurface)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::GetFrontBufferDataGuarded(m_pDevice, iSwapChain, pDestSurface);
 }
 
 HRESULT CProxyDirect3DDevice9::StretchRect(IDirect3DSurface9* pSourceSurface, CONST RECT* pSourceRect, IDirect3DSurface9* pDestSurface, CONST RECT* pDestRect,
                                            D3DTEXTUREFILTERTYPE Filter)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     if (!pSourceSurface || !pDestSurface)
         return D3DERR_INVALIDCALL;
 
@@ -1336,32 +1427,48 @@ HRESULT CProxyDirect3DDevice9::StretchRect(IDirect3DSurface9* pSourceSurface, CO
 
 HRESULT CProxyDirect3DDevice9::ColorFill(IDirect3DSurface9* pSurface, CONST RECT* pRect, D3DCOLOR color)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::ColorFillGuarded(m_pDevice, pSurface, pRect, color);
 }
 
 HRESULT CProxyDirect3DDevice9::CreateOffscreenPlainSurface(UINT Width, UINT Height, D3DFORMAT Format, D3DPOOL Pool, IDirect3DSurface9** ppSurface,
                                                            HANDLE* pSharedHandle)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::CreateOffscreenPlainSurfaceGuarded(m_pDevice, Width, Height, Format, Pool, ppSurface, pSharedHandle);
 }
 
 HRESULT CProxyDirect3DDevice9::SetRenderTarget(DWORD RenderTargetIndex, IDirect3DSurface9* pRenderTarget)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
+    if (WorldUpscale::g_bActive)
+    {
+        pRenderTarget = WorldUpscale::MapRenderTarget(RenderTargetIndex, pRenderTarget);
+        const HRESULT hr = CDirect3DEvents9::SetRenderTargetGuarded(m_pDevice, RenderTargetIndex, pRenderTarget);
+        if (SUCCEEDED(hr))
+            WorldUpscale::OnRenderTargetSet(RenderTargetIndex, pRenderTarget);
+        return hr;
+    }
     return CDirect3DEvents9::SetRenderTargetGuarded(m_pDevice, RenderTargetIndex, pRenderTarget);
 }
 
 HRESULT CProxyDirect3DDevice9::GetRenderTarget(DWORD RenderTargetIndex, IDirect3DSurface9** ppRenderTarget)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetRenderTarget(RenderTargetIndex, ppRenderTarget);
 }
 
 HRESULT CProxyDirect3DDevice9::SetDepthStencilSurface(IDirect3DSurface9* pNewZStencil)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
+    if (WorldUpscale::g_bActive)
+        pNewZStencil = WorldUpscale::MapDepth(pNewZStencil);
     return CDirect3DEvents9::SetDepthStencilSurfaceGuarded(m_pDevice, pNewZStencil);
 }
 
 HRESULT CProxyDirect3DDevice9::GetDepthStencilSurface(IDirect3DSurface9** ppZStencilSurface)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetDepthStencilSurface(ppZStencilSurface);
 }
 
@@ -1369,8 +1476,10 @@ HRESULT CProxyDirect3DDevice9::BeginScene()
 {
     HRESULT hResult;
 
-    // Call the real routine.
-    hResult = m_pDevice->BeginScene();
+    {
+        CCmlFrameProf::CD3DScope cmlD3D;
+        hResult = m_pDevice->BeginScene();
+    }
     if (hResult == D3D_OK)
     {
         IncrementGTASceneState();
@@ -1395,6 +1504,7 @@ HRESULT CProxyDirect3DDevice9::BeginScene()
 
 HRESULT CProxyDirect3DDevice9::EndScene()
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     const bool bShouldDecrement = m_bBeginSceneSuccess.exchange(false, std::memory_order_acq_rel);
 
     // Call our event handler.
@@ -1416,6 +1526,7 @@ HRESULT CProxyDirect3DDevice9::EndScene()
 
 HRESULT CProxyDirect3DDevice9::Clear(DWORD Count, CONST D3DRECT* pRects, DWORD Flags, D3DCOLOR Color, float Z, DWORD Stencil)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     // If clearing z buffer, make sure we save it first
     if (Flags & D3DCLEAR_ZBUFFER)
         CGraphics::GetSingleton().GetRenderItemManager()->SaveReadableDepthBuffer();
@@ -1425,6 +1536,7 @@ HRESULT CProxyDirect3DDevice9::Clear(DWORD Count, CONST D3DRECT* pRects, DWORD F
 
 HRESULT CProxyDirect3DDevice9::SetTransform(D3DTRANSFORMSTATETYPE State, CONST D3DMATRIX* pMatrix)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     if (!pMatrix)
     {
         return D3DERR_INVALIDCALL;
@@ -1442,6 +1554,7 @@ HRESULT CProxyDirect3DDevice9::SetTransform(D3DTRANSFORMSTATETYPE State, CONST D
 
 HRESULT CProxyDirect3DDevice9::GetTransform(D3DTRANSFORMSTATETYPE State, D3DMATRIX* pMatrix)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     // Use cached data if available to avoid expensive device query
     if (pMatrix)
     {
@@ -1458,13 +1571,23 @@ HRESULT CProxyDirect3DDevice9::GetTransform(D3DTRANSFORMSTATETYPE State, D3DMATR
 
 HRESULT CProxyDirect3DDevice9::MultiplyTransform(D3DTRANSFORMSTATETYPE State, CONST D3DMATRIX* pMatrix)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->MultiplyTransform(State, pMatrix);
 }
 
 HRESULT CProxyDirect3DDevice9::SetViewport(CONST D3DVIEWPORT9* pViewport)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     // Store matrix in m_Data
     m_pData->StoreViewport(pViewport->X, pViewport->Y, pViewport->Width, pViewport->Height);
+
+    if (WorldUpscale::g_bActive && WorldUpscale::g_bBound && pViewport)
+    {
+        D3DVIEWPORT9 viewport = *pViewport;
+        WorldUpscale::SetLogicalViewport(viewport);
+        WorldUpscale::MapViewport(viewport);
+        return m_pDevice->SetViewport(&viewport);
+    }
 
     // Call original
     return m_pDevice->SetViewport(pViewport);
@@ -1472,11 +1595,15 @@ HRESULT CProxyDirect3DDevice9::SetViewport(CONST D3DVIEWPORT9* pViewport)
 
 HRESULT CProxyDirect3DDevice9::GetViewport(D3DVIEWPORT9* pViewport)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
+    if (WorldUpscale::g_bActive && WorldUpscale::g_bBound && pViewport && WorldUpscale::GetLogicalViewport(*pViewport))
+        return D3D_OK;
     return m_pDevice->GetViewport(pViewport);
 }
 
 HRESULT CProxyDirect3DDevice9::SetMaterial(CONST D3DMATERIAL9* pMaterial)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     if (!pMaterial)
     {
         return D3DERR_INVALIDCALL;
@@ -1493,11 +1620,13 @@ HRESULT CProxyDirect3DDevice9::SetMaterial(CONST D3DMATERIAL9* pMaterial)
 
 HRESULT CProxyDirect3DDevice9::GetMaterial(D3DMATERIAL9* pMaterial)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetMaterial(pMaterial);
 }
 
 HRESULT CProxyDirect3DDevice9::SetLight(DWORD Index, CONST D3DLIGHT9* pLight)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     if (!pLight)
     {
         return D3DERR_INVALIDCALL;
@@ -1514,11 +1643,13 @@ HRESULT CProxyDirect3DDevice9::SetLight(DWORD Index, CONST D3DLIGHT9* pLight)
 
 HRESULT CProxyDirect3DDevice9::GetLight(DWORD Index, D3DLIGHT9* pLight)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetLight(Index, pLight);
 }
 
 HRESULT CProxyDirect3DDevice9::LightEnable(DWORD Index, BOOL Enable)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     if (ShouldUpdateDeviceStateCache())
     {
         if (Index < NUMELMS(DeviceState.LightEnableState))
@@ -1529,21 +1660,25 @@ HRESULT CProxyDirect3DDevice9::LightEnable(DWORD Index, BOOL Enable)
 
 HRESULT CProxyDirect3DDevice9::GetLightEnable(DWORD Index, BOOL* pEnable)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetLightEnable(Index, pEnable);
 }
 
 HRESULT CProxyDirect3DDevice9::SetClipPlane(DWORD Index, CONST float* pPlane)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->SetClipPlane(Index, pPlane);
 }
 
 HRESULT CProxyDirect3DDevice9::GetClipPlane(DWORD Index, float* pPlane)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetClipPlane(Index, pPlane);
 }
 
 HRESULT CProxyDirect3DDevice9::SetRenderState(D3DRENDERSTATETYPE State, DWORD Value)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     // Update cache for state tracking
     if (ShouldUpdateDeviceStateCache())
     {
@@ -1556,41 +1691,49 @@ HRESULT CProxyDirect3DDevice9::SetRenderState(D3DRENDERSTATETYPE State, DWORD Va
 
 HRESULT CProxyDirect3DDevice9::GetRenderState(D3DRENDERSTATETYPE State, DWORD* pValue)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetRenderState(State, pValue);
 }
 
 HRESULT CProxyDirect3DDevice9::CreateStateBlock(D3DSTATEBLOCKTYPE Type, IDirect3DStateBlock9** ppSB)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->CreateStateBlock(Type, ppSB);
 }
 
 HRESULT CProxyDirect3DDevice9::BeginStateBlock()
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->BeginStateBlock();
 }
 
 HRESULT CProxyDirect3DDevice9::EndStateBlock(IDirect3DStateBlock9** ppSB)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->EndStateBlock(ppSB);
 }
 
 HRESULT CProxyDirect3DDevice9::SetClipStatus(CONST D3DCLIPSTATUS9* pClipStatus)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->SetClipStatus(pClipStatus);
 }
 
 HRESULT CProxyDirect3DDevice9::GetClipStatus(D3DCLIPSTATUS9* pClipStatus)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetClipStatus(pClipStatus);
 }
 
 HRESULT CProxyDirect3DDevice9::GetTexture(DWORD Stage, IDirect3DBaseTexture9** ppTexture)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetTexture(Stage, ppTexture);
 }
 
 HRESULT CProxyDirect3DDevice9::SetTexture(DWORD Stage, IDirect3DBaseTexture9* pTexture)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     CDirect3DEvents9::CloseActiveShader(true, static_cast<IDirect3DDevice9*>(this));
     if (ShouldUpdateDeviceStateCache())
     {
@@ -1608,11 +1751,13 @@ HRESULT CProxyDirect3DDevice9::SetTexture(DWORD Stage, IDirect3DBaseTexture9* pT
 
 HRESULT CProxyDirect3DDevice9::GetTextureStageState(DWORD Stage, D3DTEXTURESTAGESTATETYPE Type, DWORD* pValue)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetTextureStageState(Stage, Type, pValue);
 }
 
 HRESULT CProxyDirect3DDevice9::SetTextureStageState(DWORD Stage, D3DTEXTURESTAGESTATETYPE Type, DWORD Value)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     // Update cache for state tracking
     if (ShouldUpdateDeviceStateCache())
     {
@@ -1626,11 +1771,13 @@ HRESULT CProxyDirect3DDevice9::SetTextureStageState(DWORD Stage, D3DTEXTURESTAGE
 
 HRESULT CProxyDirect3DDevice9::GetSamplerState(DWORD Sampler, D3DSAMPLERSTATETYPE Type, DWORD* pValue)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetSamplerState(Sampler, Type, pValue);
 }
 
 HRESULT CProxyDirect3DDevice9::SetSamplerState(DWORD Sampler, D3DSAMPLERSTATETYPE Type, DWORD Value)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     // Update cache for state tracking
     if (ShouldUpdateDeviceStateCache())
     {
@@ -1644,61 +1791,73 @@ HRESULT CProxyDirect3DDevice9::SetSamplerState(DWORD Sampler, D3DSAMPLERSTATETYP
 
 HRESULT CProxyDirect3DDevice9::ValidateDevice(DWORD* pNumPasses)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->ValidateDevice(pNumPasses);
 }
 
 HRESULT CProxyDirect3DDevice9::SetPaletteEntries(UINT PaletteNumber, CONST PALETTEENTRY* pEntries)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->SetPaletteEntries(PaletteNumber, pEntries);
 }
 
 HRESULT CProxyDirect3DDevice9::GetPaletteEntries(UINT PaletteNumber, PALETTEENTRY* pEntries)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetPaletteEntries(PaletteNumber, pEntries);
 }
 
 HRESULT CProxyDirect3DDevice9::SetCurrentTexturePalette(UINT PaletteNumber)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->SetCurrentTexturePalette(PaletteNumber);
 }
 
 HRESULT CProxyDirect3DDevice9::GetCurrentTexturePalette(UINT* PaletteNumber)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetCurrentTexturePalette(PaletteNumber);
 }
 
 HRESULT CProxyDirect3DDevice9::SetScissorRect(CONST RECT* pRect)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->SetScissorRect(pRect);
 }
 
 HRESULT CProxyDirect3DDevice9::GetScissorRect(RECT* pRect)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetScissorRect(pRect);
 }
 
 HRESULT CProxyDirect3DDevice9::SetSoftwareVertexProcessing(BOOL bSoftware)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->SetSoftwareVertexProcessing(bSoftware);
 }
 
 BOOL CProxyDirect3DDevice9::GetSoftwareVertexProcessing()
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetSoftwareVertexProcessing();
 }
 
 HRESULT CProxyDirect3DDevice9::SetNPatchMode(float nSegments)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->SetNPatchMode(nSegments);
 }
 
 FLOAT CProxyDirect3DDevice9::GetNPatchMode()
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetNPatchMode();
 }
 
 HRESULT CProxyDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE PrimitiveType, UINT StartVertex, UINT PrimitiveCount)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     SetCallType(SCallState::DRAW_PRIMITIVE, {PrimitiveType, static_cast<int>(StartVertex), static_cast<int>(PrimitiveCount)});
     HRESULT hr = CDirect3DEvents9::OnDrawPrimitive(m_pDevice, static_cast<IDirect3DDevice9*>(this), PrimitiveType, StartVertex, PrimitiveCount);
     SetCallType(SCallState::NONE);
@@ -1708,6 +1867,7 @@ HRESULT CProxyDirect3DDevice9::DrawPrimitive(D3DPRIMITIVETYPE PrimitiveType, UIN
 HRESULT CProxyDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE PrimitiveType, INT BaseVertexIndex, UINT MinVertexIndex, UINT NumVertices, UINT startIndex,
                                                     UINT primCount)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     SetCallType(SCallState::DRAW_INDEXED_PRIMITIVE, {PrimitiveType, BaseVertexIndex, static_cast<int>(MinVertexIndex), static_cast<int>(NumVertices),
                                                      static_cast<int>(startIndex), static_cast<int>(primCount)});
     HRESULT hr = CDirect3DEvents9::OnDrawIndexedPrimitive(m_pDevice, static_cast<IDirect3DDevice9*>(this), PrimitiveType, BaseVertexIndex, MinVertexIndex,
@@ -1719,6 +1879,7 @@ HRESULT CProxyDirect3DDevice9::DrawIndexedPrimitive(D3DPRIMITIVETYPE PrimitiveTy
 HRESULT CProxyDirect3DDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE PrimitiveType, UINT PrimitiveCount, CONST void* pVertexStreamZeroData,
                                                UINT VertexStreamZeroStride)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::DrawPrimitiveUPGuarded(m_pDevice, PrimitiveType, PrimitiveCount, pVertexStreamZeroData, VertexStreamZeroStride);
 }
 
@@ -1726,6 +1887,7 @@ HRESULT CProxyDirect3DDevice9::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE Primitive
                                                       CONST void* pIndexData, D3DFORMAT IndexDataFormat, CONST void* pVertexStreamZeroData,
                                                       UINT VertexStreamZeroStride)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::DrawIndexedPrimitiveUPGuarded(m_pDevice, PrimitiveType, MinVertexIndex, NumVertices, PrimitiveCount, pIndexData, IndexDataFormat,
                                                            pVertexStreamZeroData, VertexStreamZeroStride);
 }
@@ -1733,16 +1895,19 @@ HRESULT CProxyDirect3DDevice9::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE Primitive
 HRESULT CProxyDirect3DDevice9::ProcessVertices(UINT SrcStartIndex, UINT DestIndex, UINT VertexCount, IDirect3DVertexBuffer9* pDestBuffer,
                                                IDirect3DVertexDeclaration9* pVertexDecl, DWORD Flags)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::ProcessVerticesGuarded(m_pDevice, SrcStartIndex, DestIndex, VertexCount, pDestBuffer, pVertexDecl, Flags);
 }
 
 HRESULT CProxyDirect3DDevice9::CreateVertexDeclaration(CONST D3DVERTEXELEMENT9* pVertexElements, IDirect3DVertexDeclaration9** ppDecl)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::CreateVertexDeclaration(m_pDevice, pVertexElements, ppDecl);
 }
 
 HRESULT CProxyDirect3DDevice9::SetVertexDeclaration(IDirect3DVertexDeclaration9* pDecl)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     // Avoid validation overhead since declarations come from D3D9 driver
     if (ShouldUpdateDeviceStateCache())
     {
@@ -1754,26 +1919,32 @@ HRESULT CProxyDirect3DDevice9::SetVertexDeclaration(IDirect3DVertexDeclaration9*
 
 HRESULT CProxyDirect3DDevice9::GetVertexDeclaration(IDirect3DVertexDeclaration9** ppDecl)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetVertexDeclaration(ppDecl);
 }
 
 HRESULT CProxyDirect3DDevice9::SetFVF(DWORD FVF)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
+    CDirect3DEvents9::OnVertexDeclarationDestroy(nullptr);
     return m_pDevice->SetFVF(FVF);
 }
 
 HRESULT CProxyDirect3DDevice9::GetFVF(DWORD* pFVF)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetFVF(pFVF);
 }
 
 HRESULT CProxyDirect3DDevice9::CreateVertexShader(CONST DWORD* pFunction, IDirect3DVertexShader9** ppShader)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->CreateVertexShader(pFunction, ppShader);
 }
 
 HRESULT CProxyDirect3DDevice9::SetVertexShader(IDirect3DVertexShader9* pShader)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     // Avoid validation overhead since shaders come from D3D9 driver
     if (ShouldUpdateDeviceStateCache())
     {
@@ -1785,41 +1956,49 @@ HRESULT CProxyDirect3DDevice9::SetVertexShader(IDirect3DVertexShader9* pShader)
 
 HRESULT CProxyDirect3DDevice9::GetVertexShader(IDirect3DVertexShader9** ppShader)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetVertexShader(ppShader);
 }
 
 HRESULT CProxyDirect3DDevice9::SetVertexShaderConstantF(UINT StartRegister, CONST float* pConstantData, UINT Vector4fCount)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->SetVertexShaderConstantF(StartRegister, pConstantData, Vector4fCount);
 }
 
 HRESULT CProxyDirect3DDevice9::GetVertexShaderConstantF(UINT StartRegister, float* pConstantData, UINT Vector4fCount)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetVertexShaderConstantF(StartRegister, pConstantData, Vector4fCount);
 }
 
 HRESULT CProxyDirect3DDevice9::SetVertexShaderConstantI(UINT StartRegister, CONST int* pConstantData, UINT Vector4iCount)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->SetVertexShaderConstantI(StartRegister, pConstantData, Vector4iCount);
 }
 
 HRESULT CProxyDirect3DDevice9::GetVertexShaderConstantI(UINT StartRegister, int* pConstantData, UINT Vector4iCount)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetVertexShaderConstantI(StartRegister, pConstantData, Vector4iCount);
 }
 
 HRESULT CProxyDirect3DDevice9::SetVertexShaderConstantB(UINT StartRegister, CONST BOOL* pConstantData, UINT BoolCount)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->SetVertexShaderConstantB(StartRegister, pConstantData, BoolCount);
 }
 
 HRESULT CProxyDirect3DDevice9::GetVertexShaderConstantB(UINT StartRegister, BOOL* pConstantData, UINT BoolCount)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetVertexShaderConstantB(StartRegister, pConstantData, BoolCount);
 }
 
 HRESULT CProxyDirect3DDevice9::SetStreamSource(UINT StreamNumber, IDirect3DVertexBuffer9* pStreamData, UINT OffsetInBytes, UINT Stride)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     if (StreamNumber < NUMELMS(DeviceState.VertexStreams) && ShouldUpdateDeviceStateCache())
     {
         // Avoid validation overhead since vertex buffers come from D3D9 driver
@@ -1828,26 +2007,32 @@ HRESULT CProxyDirect3DDevice9::SetStreamSource(UINT StreamNumber, IDirect3DVerte
         DeviceState.VertexStreams[StreamNumber].StreamOffset = OffsetInBytes;
         DeviceState.VertexStreams[StreamNumber].StreamStride = Stride;
     }
-    return m_pDevice->SetStreamSource(StreamNumber, CDirect3DEvents9::GetRealVertexBuffer(pStreamData), OffsetInBytes, Stride);
+    const HRESULT hr = m_pDevice->SetStreamSource(StreamNumber, CDirect3DEvents9::GetRealVertexBuffer(pStreamData), OffsetInBytes, Stride);
+    CDirect3DEvents9::OnStreamSourceSet(StreamNumber, pStreamData, OffsetInBytes, Stride, SUCCEEDED(hr));
+    return hr;
 }
 
 HRESULT CProxyDirect3DDevice9::GetStreamSource(UINT StreamNumber, IDirect3DVertexBuffer9** ppStreamData, UINT* pOffsetInBytes, UINT* pStride)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetStreamSource(StreamNumber, ppStreamData, pOffsetInBytes, pStride);
 }
 
 HRESULT CProxyDirect3DDevice9::SetStreamSourceFreq(UINT StreamNumber, UINT Setting)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->SetStreamSourceFreq(StreamNumber, Setting);
 }
 
 HRESULT CProxyDirect3DDevice9::GetStreamSourceFreq(UINT StreamNumber, UINT* pSetting)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetStreamSourceFreq(StreamNumber, pSetting);
 }
 
 HRESULT CProxyDirect3DDevice9::SetIndices(IDirect3DIndexBuffer9* pIndexData)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     // Avoid validation overhead since index buffers come from D3D9 driver
     if (ShouldUpdateDeviceStateCache())
     {
@@ -1859,16 +2044,19 @@ HRESULT CProxyDirect3DDevice9::SetIndices(IDirect3DIndexBuffer9* pIndexData)
 
 HRESULT CProxyDirect3DDevice9::GetIndices(IDirect3DIndexBuffer9** ppIndexData)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetIndices(ppIndexData);
 }
 
 HRESULT CProxyDirect3DDevice9::CreatePixelShader(CONST DWORD* pFunction, IDirect3DPixelShader9** ppShader)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->CreatePixelShader(pFunction, ppShader);
 }
 
 HRESULT CProxyDirect3DDevice9::SetPixelShader(IDirect3DPixelShader9* pShader)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     // Avoid validation overhead since shaders come from D3D9 driver
     if (ShouldUpdateDeviceStateCache())
     {
@@ -1880,56 +2068,67 @@ HRESULT CProxyDirect3DDevice9::SetPixelShader(IDirect3DPixelShader9* pShader)
 
 HRESULT CProxyDirect3DDevice9::GetPixelShader(IDirect3DPixelShader9** ppShader)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetPixelShader(ppShader);
 }
 
 HRESULT CProxyDirect3DDevice9::SetPixelShaderConstantF(UINT StartRegister, CONST float* pConstantData, UINT Vector4fCount)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->SetPixelShaderConstantF(StartRegister, pConstantData, Vector4fCount);
 }
 
 HRESULT CProxyDirect3DDevice9::GetPixelShaderConstantF(UINT StartRegister, float* pConstantData, UINT Vector4fCount)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetPixelShaderConstantF(StartRegister, pConstantData, Vector4fCount);
 }
 
 HRESULT CProxyDirect3DDevice9::SetPixelShaderConstantI(UINT StartRegister, CONST int* pConstantData, UINT Vector4iCount)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->SetPixelShaderConstantI(StartRegister, pConstantData, Vector4iCount);
 }
 
 HRESULT CProxyDirect3DDevice9::GetPixelShaderConstantI(UINT StartRegister, int* pConstantData, UINT Vector4iCount)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetPixelShaderConstantI(StartRegister, pConstantData, Vector4iCount);
 }
 
 HRESULT CProxyDirect3DDevice9::SetPixelShaderConstantB(UINT StartRegister, CONST BOOL* pConstantData, UINT BoolCount)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->SetPixelShaderConstantB(StartRegister, pConstantData, BoolCount);
 }
 
 HRESULT CProxyDirect3DDevice9::GetPixelShaderConstantB(UINT StartRegister, BOOL* pConstantData, UINT BoolCount)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->GetPixelShaderConstantB(StartRegister, pConstantData, BoolCount);
 }
 
 HRESULT CProxyDirect3DDevice9::DrawRectPatch(UINT Handle, CONST float* pNumSegs, CONST D3DRECTPATCH_INFO* pRectPatchInfo)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::DrawRectPatchGuarded(m_pDevice, Handle, pNumSegs, pRectPatchInfo);
 }
 
 HRESULT CProxyDirect3DDevice9::DrawTriPatch(UINT Handle, CONST float* pNumSegs, CONST D3DTRIPATCH_INFO* pTriPatchInfo)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return CDirect3DEvents9::DrawTriPatchGuarded(m_pDevice, Handle, pNumSegs, pTriPatchInfo);
 }
 
 HRESULT CProxyDirect3DDevice9::DeletePatch(UINT Handle)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->DeletePatch(Handle);
 }
 
 HRESULT CProxyDirect3DDevice9::CreateQuery(D3DQUERYTYPE Type, IDirect3DQuery9** ppQuery)
 {
+    CCmlFrameProf::CD3DScope cmlD3D;
     return m_pDevice->CreateQuery(Type, ppQuery);
 }
 

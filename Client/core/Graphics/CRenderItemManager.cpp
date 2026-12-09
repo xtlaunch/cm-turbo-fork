@@ -13,6 +13,8 @@
 #include <game/CSettings.h>
 #include "DXHook/CProxyDirect3DDevice9.h"
 #include "CRenderItem.EffectCloner.h"
+#include "DXHook/CWorldUpscale.h"
+#include "DXHook/CWorldLook.h"
 
 extern std::atomic<bool> g_bInMTAScene;
 extern std::atomic<bool> g_bInGTAScene;
@@ -124,6 +126,10 @@ void CRenderItemManager::OnDeviceCreate(IDirect3DDevice9* pDevice, float fViewpo
 ////////////////////////////////////////////////////////////////
 void CRenderItemManager::OnLostDevice()
 {
+    FinishWorldUpscale(false);
+    WorldUpscale::ReleaseResources();
+    WorldLook::ReleaseResources();
+
     for (std::set<CRenderItem*>::iterator iter = m_CreatedItemList.begin(); iter != m_CreatedItemList.end();)
     {
         std::set<CRenderItem*>::iterator current = iter++;
@@ -902,6 +908,38 @@ bool CRenderItemManager::ChangeRenderTarget(uint uiSizeX, uint uiSizeY, IDirect3
     return true;
 }
 
+namespace
+{
+    bool HasMemoryForWebBrowser(uint uiCount)
+    {
+        constexpr unsigned long long MB = 1024 * 1024;
+        constexpr uint               NORMAL_COUNT = 32;
+
+        MEMORYSTATUSEX status{};
+        status.dwLength = sizeof(status);
+        if (!GlobalMemoryStatusEx(&status))
+            return true;
+
+        const bool bMany = uiCount >= NORMAL_COUNT;
+        if (status.ullAvailVirtual < (bMany ? 768 : 128) * MB || (bMany && status.ullAvailPageFile < 2048 * MB))
+            return false;
+        if (status.ullAvailVirtual >= 1024 * MB)
+            return true;
+
+        MEMORY_BASIC_INFORMATION info{};
+        for (uintptr_t uiAddress = 0x10000; VirtualQuery(reinterpret_cast<void*>(uiAddress), &info, sizeof(info));)
+        {
+            if (info.State == MEM_FREE && info.RegionSize >= 16 * MB)
+                return true;
+            const uintptr_t uiNext = reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize;
+            if (uiNext <= uiAddress)
+                break;
+            uiAddress = uiNext;
+        }
+        return false;
+    }
+}
+
 ////////////////////////////////////////////////////////////////
 //
 // CRenderItemManager::CanCreateRenderItem
@@ -934,6 +972,12 @@ bool CRenderItemManager::CanCreateRenderItem(ClassId classId)
     {
         if (m_TestMode == DX_TEST_MODE_NO_SHADER)
             return false;
+    }
+    else if (classId == CWebBrowserItem::GetClassId())
+    {
+        const auto uiCount = std::count_if(m_CreatedItemList.begin(), m_CreatedItemList.end(),
+                                           [](CRenderItem* pItem) { return pItem->IsA(CWebBrowserItem::GetClassId()); });
+        return HasMemoryForWebBrowser(static_cast<uint>(uiCount));
     }
     return true;
 }
@@ -1321,6 +1365,8 @@ void CRenderItemManager::NotifyShaderItemUsesMultipleRenderTargets(CShaderItem* 
 ////////////////////////////////////////////////////////////////
 void CRenderItemManager::PreDrawWorld()
 {
+    if (WorldUpscale::g_bActive)
+        return;
     // Save scene matrices
     g_pDeviceState->MainSceneState.TransformState = g_pDeviceState->TransformState;
     IDirect3DTexture9*& pReadableDepthBuffer = g_pDeviceState->MainSceneState.DepthBuffer;
@@ -1333,6 +1379,20 @@ void CRenderItemManager::PreDrawWorld()
     bool bRequireNonAADisplay = false;
     if (g_pDeviceState->CreationState.PresentationParameters.MultiSampleType != D3DMULTISAMPLE_NONE)
         bRequireNonAADisplay = bRequireDepthBuffer || !m_ShadersUsingMultipleRenderTargets.empty();
+
+    const D3DPRESENT_PARAMETERS& upscalePP = g_pDeviceState->CreationState.PresentationParameters;
+    const bool bUpscale = WorldUpscale::GetMode() > 0 && m_pSavedSceneDepthSurface == nullptr && upscalePP.MultiSampleType == D3DMULTISAMPLE_NONE && !m_bIsSwiftShader &&
+                          GetDeviceCooperativeLevel("PreDrawWorld") == D3D_OK &&
+                          WorldUpscale::Prepare(m_pDevice, m_uiDefaultViewportSizeX, m_uiDefaultViewportSizeY, upscalePP.BackBufferFormat,
+                                                upscalePP.AutoDepthStencilFormat);
+    const uint uiDepthSizeX = bUpscale ? WorldUpscale::GetWidth() : m_uiDefaultViewportSizeX;
+    const uint uiDepthSizeY = bUpscale ? WorldUpscale::GetHeight() : m_uiDefaultViewportSizeY;
+    if (pReadableDepthBuffer && m_pSavedSceneDepthSurface == nullptr)
+    {
+        D3DSURFACE_DESC depthDesc;
+        if (FAILED(pReadableDepthBuffer->GetLevelDesc(0, &depthDesc)) || depthDesc.Width != uiDepthSizeX || depthDesc.Height != uiDepthSizeY)
+            SAFE_RELEASE(pReadableDepthBuffer);
+    }
 
     // Readable depth buffer is not compatible with volumetric shadows
     CCore::GetSingleton().GetGame()->GetSettings()->SetVolumetricShadowsSuspended(bRequireDepthBuffer);
@@ -1353,8 +1413,32 @@ void CRenderItemManager::PreDrawWorld()
     if (bRequireDepthBuffer && !pReadableDepthBuffer)
     {
         // Create readable depth buffer
-        m_pDevice->CreateTexture(m_uiDefaultViewportSizeX, m_uiDefaultViewportSizeY, 1, D3DUSAGE_DEPTHSTENCIL, (D3DFORMAT)m_depthBufferFormat, D3DPOOL_DEFAULT,
+        m_pDevice->CreateTexture(uiDepthSizeX, uiDepthSizeY, 1, D3DUSAGE_DEPTHSTENCIL, (D3DFORMAT)m_depthBufferFormat, D3DPOOL_DEFAULT,
                                  &pReadableDepthBuffer, nullptr);
+    }
+
+    if (bUpscale)
+    {
+        WorldUpscale::InstallIm2DHooks();
+        IDirect3DSurface9* pSceneRT = nullptr;
+        D3DVIEWPORT9       sceneViewport = {};
+        if (m_pDevice->GetDepthStencilSurface(&m_pSavedSceneDepthSurface) == D3D_OK && m_pDevice->GetRenderTarget(0, &pSceneRT) == D3D_OK &&
+            m_pDevice->GetViewport(&sceneViewport) == D3D_OK && IsDefaultSizedTarget(pSceneRT))
+        {
+            IDirect3DSurface9* pDepth = WorldUpscale::GetOwnDepth();
+            IDirect3DSurface9* pReadableSurf = nullptr;
+            if (pReadableDepthBuffer && pReadableDepthBuffer->GetSurfaceLevel(0, &pReadableSurf) == D3D_OK)
+            {
+                pDepth = pReadableSurf;
+                m_bUsingReadableDepthBuffer = true;
+            }
+            WorldUpscale::Activate(m_pDevice, pSceneRT, m_pSavedSceneDepthSurface, pDepth, sceneViewport);
+            SAFE_RELEASE(pReadableSurf);
+        }
+        if (!WorldUpscale::g_bActive)
+            SAFE_RELEASE(m_pSavedSceneDepthSurface);
+        SAFE_RELEASE(pSceneRT);
+        return;
     }
     if (bRequireNonAADisplay && !m_pNonAARenderTarget)
     {
@@ -1459,22 +1543,6 @@ void CRenderItemManager::SaveReadableDepthBuffer()
 
         const HRESULT hrDeviceState = GetDeviceCooperativeLevel("SaveReadableDepthBuffer");
         const bool    bDeviceReady = (hrDeviceState == D3D_OK);
-
-        // Ensure device operations are synchronous for GPU driver (especially Nvidia) compatibility
-        if (bDeviceReady)
-        {
-            IDirect3DSurface9* pCurrentDepthSurface = nullptr;
-            if (SUCCEEDED(m_pDevice->GetDepthStencilSurface(&pCurrentDepthSurface)))
-            {
-                // Force GPU to complete any pending depth buffer operations
-                D3DLOCKED_RECT lockedRect;
-                if (SUCCEEDED(pCurrentDepthSurface->LockRect(&lockedRect, nullptr, D3DLOCK_READONLY | D3DLOCK_DONOTWAIT)))
-                {
-                    pCurrentDepthSurface->UnlockRect();
-                }
-                SAFE_RELEASE(pCurrentDepthSurface);
-            }
-        }
 
         if (m_pNonAADepthSurface2)
         {
@@ -1620,6 +1688,16 @@ HRESULT CRenderItemManager::HandleStretchRect(IDirect3DSurface9* pSourceSurface,
     if (hrDeviceState != D3D_OK)
         return hrDeviceState;
 
+    if (WorldUpscale::g_bActive)
+    {
+        RECT srcTmp;
+        RECT dstTmp;
+        WorldUpscale::MapStretch(pSourceSurface, pSourceRect, pDestSurface, pDestRect, srcTmp, dstTmp);
+        if (pSourceSurface == pDestSurface)
+            return D3D_OK;
+        return m_pDevice->StretchRect(pSourceSurface, pSourceRect, pDestSurface, pDestRect, (D3DTEXTUREFILTERTYPE)Filter);
+    }
+
     if (pSourceSurface == m_pSavedSceneRenderTargetAA)
     {
         // If trying to copy from the saved render target, use the active render target instead
@@ -1637,4 +1715,29 @@ HRESULT CRenderItemManager::HandleStretchRect(IDirect3DSurface9* pSourceSurface,
     }
 
     return m_pDevice->StretchRect(pSourceSurface, pSourceRect, pDestSurface, pDestRect, (D3DTEXTUREFILTERTYPE)Filter);
+}
+
+bool CRenderItemManager::IsDefaultSizedTarget(IDirect3DSurface9* pSurface)
+{
+    D3DSURFACE_DESC desc;
+    return pSurface && SUCCEEDED(pSurface->GetDesc(&desc)) && desc.Width == m_uiDefaultViewportSizeX && desc.Height == m_uiDefaultViewportSizeY;
+}
+
+void CRenderItemManager::FinishWorldUpscale(bool bDraw)
+{
+    if (!WorldUpscale::g_bActive)
+        return;
+
+    WorldUpscale::Deactivate();
+    const bool bDeviceReady = GetDeviceCooperativeLevel("FinishWorldUpscale") == D3D_OK;
+
+    if (m_bUsingReadableDepthBuffer)
+        SaveReadableDepthBuffer();
+    if (m_pSavedSceneDepthSurface)
+    {
+        m_pDevice->SetDepthStencilSurface(m_pSavedSceneDepthSurface);
+        SAFE_RELEASE(m_pSavedSceneDepthSurface);
+    }
+
+    WorldUpscale::Resolve(m_pDevice, bDraw && bDeviceReady);
 }

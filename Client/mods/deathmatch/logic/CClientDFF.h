@@ -22,6 +22,7 @@ struct SLoadedClumpInfo
     SLoadedClumpInfo() : bTriedLoad(false), pClump(NULL) {}
     bool     bTriedLoad;
     RpClump* pClump;
+    SString  strError;
 };
 
 class CClientDFF final : public CClientEntity
@@ -39,6 +40,10 @@ public:
 
     bool AddClothingModel(const std::string& modelName);
     bool ReplaceModel(unsigned short usModel, bool bAlphaTransparency);
+
+    SString GetLoadError(unsigned short usModel) const;
+    void           CmlSetResource(const char* szName) { m_strCmlResource = szName ? szName : ""; }
+    const SString& CmlResource() const { return m_strCmlResource; }
 
     bool HasReplaced(unsigned short usModel);
 
@@ -73,6 +78,7 @@ private:
     SString                            m_strDffFilename;
     SString                            m_RawDataBuffer;
     bool                               m_bIsRawData = false;
+    SString                            m_strCmlResource;
     std::map<ushort, SLoadedClumpInfo> m_LoadedClumpInfoMap;
 
     std::list<unsigned short> m_Replaced;

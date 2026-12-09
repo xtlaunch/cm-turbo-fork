@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "CmlJoinTimer.h"
 #include <net/SyncStructures.h>
 #include <game/C3DMarkers.h>
 #include <game/CAnimBlendAssocGroup.h>
@@ -77,6 +78,8 @@ static constexpr long long TIME_DISCORD_UPDATE_RATE = 15000;
 
 CClientGame::CClientGame(bool bLocalPlay) : m_ServerInfo(new CServerInfo())
 {
+    CmlJoinMark("modul serwera");
+    CChecksum::DiskWaitHook() = [](bool bBegin) { g_pCore->CmlDiskWait(bBegin); };
     // Init the global var with ourself
     g_pClientGame = this;
 
@@ -404,8 +407,35 @@ CClientGame::CClientGame(bool bLocalPlay) : m_ServerInfo(new CServerInfo())
     };
 }
 
+namespace
+{
+    bool CmlModelOwner(int iModel, char* szOut, unsigned int uiSize)
+    {
+        if (!g_pClientGame || iModel < 0 || iModel > 0xFFFF || !szOut || !uiSize)
+            return false;
+        CClientManager* pManager = g_pClientGame->GetManager();
+        if (!pManager)
+            return false;
+        const char* szName = nullptr;
+        if (std::shared_ptr<CClientModel> pModel = pManager->GetModelManager()->FindModelByID(iModel))
+            if (CResource* pResource = pModel->GetParentResource())
+                szName = pResource->GetName();
+        if (!szName)
+            if (CClientDFF* pDFF = pManager->GetDFFManager()->GetElementThatReplaced(static_cast<unsigned short>(iModel)))
+                if (!pDFF->CmlResource().empty())
+                    szName = pDFF->CmlResource().c_str();
+        if (!szName || !szName[0])
+            return false;
+        strncpy_s(szOut, uiSize, szName, _TRUNCATE);
+        return true;
+    }
+}
+
 CClientGame::~CClientGame()
 {
+    g_pCore->CmlTrail("wyjscie z serwera");
+    g_pCore->CmlScriptProbe(nullptr);
+    g_pCore->CmlModelOwner(nullptr);
     m_bBeingDeleted = true;
     // Remove active projectile references to local player
     if (auto pLocalPlayer = g_pClientGame->GetLocalPlayer())
@@ -637,6 +667,9 @@ void CClientGame::StartPlayback()
 
 bool CClientGame::StartGame(const char* szNick, const char* szPassword, eServerType Type)
 {
+    g_pCore->CmlTrail("laczenie z serwerem");
+    g_pCore->CmlScriptProbe(CLuaMain::CmlProbe);
+    g_pCore->CmlModelOwner(CmlModelOwner);
     m_ServerType = Type;
     // int dbg = _CrtSetDbgFlag ( _CRTDBG_REPORT_FLAG );
     // dbg |= _CRTDBG_ALLOC_MEM_DF;
@@ -711,6 +744,13 @@ bool CClientGame::StartGame(const char* szNick, const char* szPassword, eServerT
             if (g_pNet->CanServerBitStream(eBitStreamVersion::Discord_InitialImplementation) && !g_pNet->CanServerBitStream(eBitStreamVersion::Discord_Cleanup))
             {
                 pBitStream->WriteString<uchar>("");
+            }
+
+            const SString strTicket = g_pCore->CmlTakeJoinTicket();
+            if (!strTicket.empty() && strTicket.length() <= 512)
+            {
+                pBitStream->Write(static_cast<unsigned short>(strTicket.length()));
+                pBitStream->Write(strTicket.c_str(), strTicket.length());
             }
 
             // Send the packet as joindata
@@ -1541,7 +1581,42 @@ void CClientGame::DoPulses2(bool bCalledFromIdle)
 
     if (bDoStandardPulses)
     {
+        CmlPulseWarps();
         m_pNetAPI->DoPulse();
+    }
+}
+
+void CClientGame::CmlQueueWarp(ElementID PedID, ElementID VehicleID, unsigned char ucSeat, unsigned char ucTimeContext)
+{
+    for (auto it = m_CmlPendingWarps.begin(); it != m_CmlPendingWarps.end();)
+        it = (it->ped == PedID) ? m_CmlPendingWarps.erase(it) : it + 1;
+    if (m_CmlPendingWarps.size() >= 256)
+        return;
+    m_CmlPendingWarps.push_back({PedID, VehicleID, ucSeat, ucTimeContext, CClientTime::GetTime() + 10000});
+}
+
+void CClientGame::CmlPulseWarps()
+{
+    if (m_CmlPendingWarps.empty())
+        return;
+    const unsigned long ulNow = CClientTime::GetTime();
+    for (auto it = m_CmlPendingWarps.begin(); it != m_CmlPendingWarps.end();)
+    {
+        CClientPed* pPed = m_pManager->GetPedManager()->Get(it->ped, true);
+        if (!pPed || ulNow > it->until || pPed->GetSyncTimeContext() != it->ctx)
+        {
+            it = m_CmlPendingWarps.erase(it);
+            continue;
+        }
+        CClientVehicle* pVehicle = m_pManager->GetVehicleManager()->Get(it->vehicle);
+        if (!pVehicle)
+        {
+            ++it;
+            continue;
+        }
+        const unsigned char ucSeat = it->seat;
+        it = m_CmlPendingWarps.erase(it);
+        CStaticFunctionDefinitions::WarpPedIntoVehicle(pPed, pVehicle, ucSeat);
     }
 }
 
@@ -4914,20 +4989,36 @@ bool CClientGame::VehicleFellThroughMapHandler(CVehicleSAInterface* pVehicleInte
     return false;
 }
 
-// Validate known objects
+// Called when GTA:SA destroys an entity (e.g., during map streaming).
+// Clear stale pool entries to prevent dangling pointer crashes in GetClientEntity/GetEntity.
+// Note: This may leak the CObjectSA/CVehicleSA/CPedSA wrapper if MTA created it, but we cannot
+// safely delete it here since the game entity is mid-destruction. The leak is acceptable
+// as this is an abnormal code path (GTA destroying MTA-managed entities).
 void CClientGame::GameObjectDestructHandler(CEntitySAInterface* pObject)
 {
-    // m_pGameEntityXRefManager->OnGameEntityDestruct(pObject);
+    if (auto* pSlot = g_pGame->GetPools()->GetObject(reinterpret_cast<DWORD*>(pObject)))
+    {
+        pSlot->pEntity = nullptr;
+        pSlot->pClientEntity = nullptr;
+    }
 }
 
 void CClientGame::GameVehicleDestructHandler(CEntitySAInterface* pVehicle)
 {
-    // m_pGameEntityXRefManager->OnGameEntityDestruct(pVehicle);
+    if (auto* pSlot = g_pGame->GetPools()->GetVehicle(reinterpret_cast<DWORD*>(pVehicle)))
+    {
+        pSlot->pEntity = nullptr;
+        pSlot->pClientEntity = nullptr;
+    }
 }
 
 void CClientGame::GamePlayerDestructHandler(CEntitySAInterface* pPlayer)
 {
-    // m_pGameEntityXRefManager->OnGameEntityDestruct(pPlayer);
+    if (auto* pSlot = g_pGame->GetPools()->GetPed(reinterpret_cast<DWORD*>(pPlayer)))
+    {
+        pSlot->pEntity = nullptr;
+        pSlot->pClientEntity = nullptr;
+    }
 }
 
 void CClientGame::GameProjectileDestructHandler(CEntitySAInterface* pProjectile)
@@ -5586,6 +5677,7 @@ void CClientGame::DoWastedCheck(ElementID damagerID, unsigned char ucWeapon, uns
         if (pBitStream)
         {
             m_pLocalPlayer->SetDeadOnNetwork(true);
+            g_pCore->CmlTrail("smierc");
 
             // Call the onClientPlayerWasted event
             CClientEntity* pKiller = (damagerID != INVALID_ELEMENT_ID) ? CElementIDs::GetElement(damagerID) : NULL;
@@ -6804,6 +6896,10 @@ void CClientGame::RestreamModel(unsigned short usModel)
 
 void CClientGame::RestreamWorld()
 {
+    // If game is shutting down, do nothing for avoid crashes
+    if (g_bClientShuttingDown)
+        return;
+
     unsigned int numberOfFileIDs = g_pGame->GetCountOfAllFileIDs();
 
     for (unsigned int uiModelID = 0; uiModelID < numberOfFileIDs; uiModelID++)

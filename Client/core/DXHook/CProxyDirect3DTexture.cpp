@@ -23,6 +23,7 @@ CProxyDirect3DTexture::CProxyDirect3DTexture(IDirect3DDevice9* InD3DDevice9, IDi
                                              D3DFORMAT Format, D3DPOOL Pool)
     : m_pStats(Usage & D3DUSAGE_DYNAMIC ? &g_StaticMemoryState.DynamicTexture : &g_StaticMemoryState.StaticTexture)
 {
+    ms_pVTable = *reinterpret_cast<void**>(static_cast<IDirect3DTexture9*>(this));
     m_pOriginal = pOriginal;
     m_iMemUsed = CRenderItemManager::CalcD3DTextureMemoryKBUsage(pOriginal) * 1024;
     m_dwUsage = Usage;

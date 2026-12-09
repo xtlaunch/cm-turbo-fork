@@ -18,6 +18,7 @@ CClientWebBrowser::CClientWebBrowser(CClientManager* pManager, ElementID ID, CWe
     m_pManager = pManager;
     m_pWebView = nullptr;
     SetTypeName("webbrowser");
+    g_pCore->CmlTrail("przegladarka otwarta");
 
     // Create the web view
     const auto pWebCore = g_pCore->GetWebCore();
@@ -39,6 +40,8 @@ CClientWebBrowser::CClientWebBrowser(CClientManager* pManager, ElementID ID, CWe
 
 CClientWebBrowser::~CClientWebBrowser()
 {
+    g_pCore->CmlTrail("przegladarka zamknieta");
+
     // Mark as being destroyed to prevent event callbacks from executing
     m_bBeingDestroyed = true;
 

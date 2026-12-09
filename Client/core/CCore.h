@@ -299,6 +299,20 @@ public:
     uint GetCurrentRefreshRate() const { return m_CurrentRefreshRate; }
 
     void OnPostColorFilterRender() override;
+    bool CmlTransfer(bool bVisible, uint64_t uiDone, uint64_t uiTotal) override;
+    SString CmlTakeJoinTicket() override;
+    void CmlTrail(const char* szText, const char* szName = nullptr, int iNumber = -1) override;
+    void CmlModel(const char* szKind, int iModel) override;
+    void CmlScriptProbe(bool (*pProbe)(char* szOut, unsigned int uiSize, bool bLive)) override;
+    void CmlSaved(const char* szKind, int iModel = -1, const char* szResource = nullptr, const char* szFile = nullptr) override;
+    unsigned int CmlTextureLimit() override;
+    void CmlModelOwner(bool (*pOwner)(int iModel, char* szOut, unsigned int uiSize)) override;
+    const volatile bool* CmlProfFlag() override;
+    void                 CmlProfBegin(int iSection, int iTag) override;
+    void                 CmlProfEnd() override;
+    int                  CmlProfTag(const char* szName) override;
+    void                 SetCmlStreamingCap(size_t uiBytes) override { m_CmlStreamingCapBytes = uiBytes; }
+    void                 CmlDiskWait(bool bBegin) override;
 
 private:
     void ApplyCoreInitSettings();
@@ -393,6 +407,7 @@ private:
     // Custom streaming memory limit set by `engineStreamingSetMemorySize` - Reset on server connects (= set to 0), or by the scripter
     // `0` means "not set" [so the value should be ignored]
     size_t m_CustomStreamingMemoryLimitBytes{};
+    size_t m_CmlStreamingCapBytes{};
 
     bool    m_bGettingIdleCallsFromMultiplayer;
     bool    m_bWindowsTimerEnabled;

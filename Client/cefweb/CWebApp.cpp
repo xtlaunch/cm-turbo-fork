@@ -63,7 +63,15 @@ namespace
         commandLine->AppendSwitch("do-not-de-elevate");
 
         // Must apply essential CEF switches regardless of WebCore availability
-        commandLine->AppendSwitch("disable-gpu-compositing");
+        if (IsRunningOnWine())
+        {
+            commandLine->AppendSwitch("disable-gpu-compositing");
+        }
+        else
+        {
+            commandLine->AppendSwitch("enable-gpu-rasterization");
+            commandLine->AppendSwitch("ignore-gpu-blocklist");
+        }
         commandLine->AppendSwitch("enable-begin-frame-scheduling");
         // Explicitly block account sign-in to avoid crashes when Google API keys are registered on the system
         commandLine->AppendSwitchWithValue("allow-browser-signin", "false");

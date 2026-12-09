@@ -320,6 +320,8 @@ int CLuaEngineDefs::EngineLoadCOL(lua_State* luaVM)
                     // Create the col model
                     CClientColModel* pCol = new CClientColModel(m_pManager, INVALID_ELEMENT_ID);
 
+                    const SString strCmlFile = bIsRawData ? SString() : SString(input).Replace("\\", "/");
+                    g_pGame->GetRenderWare()->TakeLastLoadError();
                     // Attempt loading the file
                     if (pCol->Load(bIsRawData, bIsRawData ? std::move(input) : std::move(filePath)))
                     {
@@ -334,7 +336,14 @@ int CLuaEngineDefs::EngineLoadCOL(lua_State* luaVM)
                     {
                         // Delete it again. We failed
                         delete pCol;
-                        argStream.SetCustomError(bIsRawData ? "raw data" : input, "Error loading COL");
+                        const SString strLoadError = g_pGame->GetRenderWare()->TakeLastLoadError();
+                        if (strLoadError.BeginsWith("the COL is damaged"))
+                        {
+                            g_pCore->CmlSaved("col", -1, pResource->GetName(), strCmlFile.length() < 120 ? *strCmlFile : "");
+                            argStream.SetCustomError(bIsRawData ? "raw data" : strCmlFile, strLoadError);
+                        }
+                        else
+                            argStream.SetCustomError(bIsRawData ? "raw data" : input, "Error loading COL");
                     }
                 }
                 else
@@ -391,6 +400,7 @@ int CLuaEngineDefs::EngineLoadDFF(lua_State* luaVM)
 
                     // Create a DFF element
                     CClientDFF* pDFF = new CClientDFF(m_pManager, INVALID_ELEMENT_ID);
+                    pDFF->CmlSetResource(pResource->GetName());
 
                     // Try to load the DFF file
                     if (pDFF->Load(bIsRawData, bIsRawData ? std::move(input) : std::move(filePath)))
@@ -465,6 +475,7 @@ int CLuaEngineDefs::EngineLoadTXD(lua_State* luaVM)
 
                     // Create a TXD element
                     CClientTXD* pTXD = new CClientTXD(m_pManager, INVALID_ELEMENT_ID);
+                    g_pGame->GetRenderWare()->TakeLastLoadError();
 
                     // Try to load the TXD file
                     if (pTXD->Load(bIsRawData, bIsRawData ? std::move(input) : std::move(filePath), bFilteringEnabled))
@@ -480,7 +491,9 @@ int CLuaEngineDefs::EngineLoadTXD(lua_State* luaVM)
                     {
                         // Delete it again
                         delete pTXD;
-                        argStream.SetCustomError(bIsRawData ? "raw data" : input, "Error loading TXD");
+                        const SString strError = g_pGame->GetRenderWare()->TakeLastLoadError();
+                        const SString strName = bIsRawData ? "raw data" : input.c_str();
+                        argStream.SetCustomError(strError.empty() ? strName : SString("%s - %s", *strName, *strError), "Error loading TXD");
                     }
                 }
                 else
@@ -834,7 +847,13 @@ int CLuaEngineDefs::EngineReplaceModel(lua_State* luaVM)
                 return 1;
             }
             else
-                argStream.SetCustomError(SString("Model ID %d replace failed", usModelID));
+            {
+                const SString strError = pDFF->GetLoadError(usModelID);
+                if (strError.empty())
+                    argStream.SetCustomError(SString("Model ID %d replace failed", usModelID));
+                else
+                    argStream.SetCustomError(SString("Model ID %d replace failed - %s", usModelID, *strError));
+            }
         }
         else
             argStream.SetCustomError("Expected valid model ID or name at argument 2");
@@ -965,6 +984,14 @@ int CLuaEngineDefs::EngineFreeModel(lua_State* luaVM)
 
     if (!argStream.HasErrors())
     {
+        // destroyElement() only defers the actual native entity deletion to the next pulse
+        // (see CElementDeleter). If a script destroys an entity using this model and calls
+        // engineFreeModel in the same tick, the entity's native CEntity is still alive and
+        // can still be found by other entities' collision processing the moment this model's
+        // collision data is freed below, crashing the game. Flush pending deletions first so
+        // any such entity is fully gone from the game world before the model is freed.
+        g_pClientGame->GetElementDeleter()->DoDeleteAll();
+
         auto                          modelManager = m_pManager->GetModelManager();
         std::shared_ptr<CClientModel> pModel = modelManager->FindModelByID(iModelID);
         if (pModel && modelManager->Remove(pModel))
@@ -2553,7 +2580,7 @@ bool CLuaEngineDefs::EngineStreamingRequestModel(lua_State* const luaVM, std::ui
 
     CModelInfo* pModelInfo = g_pGame->GetModelInfo(modelId);
 
-    if (modelId >= g_pGame->GetBaseIDforCOL() || !pModelInfo)
+    if (modelId >= g_pGame->GetBaseIDforTXD() || !pModelInfo)
         throw std::invalid_argument("Expected a valid model ID at argument 1");
 
     // Get the resource we belong to
@@ -2569,7 +2596,7 @@ bool CLuaEngineDefs::EngineStreamingReleaseModel(lua_State* const luaVM, std::ui
 
     CModelInfo* pModelInfo = g_pGame->GetModelInfo(modelId);
 
-    if (modelId >= g_pGame->GetBaseIDforCOL() || !pModelInfo)
+    if (modelId >= g_pGame->GetBaseIDforTXD() || !pModelInfo)
         throw std::invalid_argument("Expected a valid model ID at argument 1");
 
     // Get the resource we belong to

@@ -15,14 +15,12 @@ using std::list;
 
 CElementDeleter::CElementDeleter()
 {
-    // Allow unrefernces
-    m_bAllowUnreference = true;
 }
 
 void CElementDeleter::Delete(class CClientEntity* pElement)
 {
     // Make sure we don't try to delete it twice
-    if (pElement && !IsBeingDeleted(pElement))
+    if (pElement && !pElement->IsBeingDeleted() && !IsBeingDeleted(pElement))
     {
         // Before we do anything, fire the on-destroy event
         CLuaArguments Arguments;
@@ -88,34 +86,23 @@ void CElementDeleter::DeleteRecursive(class CClientEntity* pElement)
 
 void CElementDeleter::DoDeleteAll()
 {
-    // Make sure elements won't call us back and screw with our list (would crash)
-    m_bAllowUnreference = false;
-
-    // Delete all the elements
-    list<CClientEntity*>::iterator iter = m_List.begin();
-    while (iter != m_List.end())
+    while (!m_List.empty())
     {
-        CClientEntity* pEntity = *iter;
-
-        // Delete the entity and put the next element in the list in the iterator
+        CClientEntity* pEntity = m_List.front();
+        m_List.pop_front();
         delete pEntity;
-        iter = m_List.erase(iter);
     }
 
     DoDeleteAllSmartPointers();
-
-    // We can now allow unrefernecs again
-    m_bAllowUnreference = true;
 }
 
 void CElementDeleter::DoDeleteAllSmartPointers()
 {
-    // Delete all the elements
-    list<CClientEntity*>::iterator iter = m_ListRawSmartPointer.begin();
-    while (iter != m_ListRawSmartPointer.end())
+    while (!m_ListRawSmartPointer.empty())
     {
-        (*iter)->Unlink();
-        iter = m_ListRawSmartPointer.erase(iter);
+        CClientEntity* pEntity = m_ListRawSmartPointer.front();
+        m_ListRawSmartPointer.pop_front();
+        pEntity->Unlink();
     }
 }
 
@@ -126,11 +113,7 @@ bool CElementDeleter::IsBeingDeleted(CClientEntity* pElement)
 
 void CElementDeleter::Unreference(class CClientEntity* pElement)
 {
-    // If we allow unreferencing, remove this element from the to delete list.
-    if (m_bAllowUnreference)
-    {
-        m_List.remove(pElement);
-    }
+    m_List.remove(pElement);
 }
 
 void CElementDeleter::CleanUpForVM(CLuaMain* pLuaMain)

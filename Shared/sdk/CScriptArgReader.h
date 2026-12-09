@@ -1561,6 +1561,7 @@ public:
     // Skip n arguments
     //
     void Skip(int n) { m_iIndex += n; }
+    int  GetIndex() const { return m_iIndex; }
 
     bool             m_bError;
     int              m_iErrorIndex;

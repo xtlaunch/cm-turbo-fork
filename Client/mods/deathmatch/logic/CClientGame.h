@@ -256,6 +256,7 @@ public:
     void DoPulsePostFrame();
     void DoPulses();
     void DoPulses2(bool bCalledFromIdle);
+    void CmlQueueWarp(ElementID PedID, ElementID VehicleID, unsigned char ucSeat, unsigned char ucTimeContext);
 
     uint GetFrameCount() { return m_uiFrameCount; }
 
@@ -842,6 +843,17 @@ private:
     bool m_bShowSound;
 
 private:
+    struct SCmlPendingWarp
+    {
+        ElementID     ped;
+        ElementID     vehicle;
+        unsigned char seat;
+        unsigned char ctx;
+        unsigned long until;
+    };
+    std::vector<SCmlPendingWarp> m_CmlPendingWarps;
+    void                         CmlPulseWarps();
+
     CEvents                                     m_Events;
     std::list<SScreenShotArgs>                  m_ScreenShotArgList;
     ushort                                      m_usNextScreenShotId;

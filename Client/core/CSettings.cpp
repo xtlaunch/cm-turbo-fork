@@ -2048,29 +2048,10 @@ void CSettings::DestroyGUI()
     ResetGuiPointers();
 }
 
-void RestartCallBack(void* ptr, unsigned int uiButton)
-{
-    CCore::GetSingleton().GetLocalGUI()->GetMainMenu()->GetQuestionWindow()->Reset();
-
-    if (uiButton == 1)
-    {
-        SetOnQuitCommand("restart");
-        CCore::GetSingleton().Quit();
-    }
-}
-
 void CSettings::ShowRestartQuestion()
 {
-    SString strMessage = _("Some settings will be changed when you next start MTA");
-    strMessage += _("\n\nDo you want to restart now?");
-    CQuestionBox* pQuestionBox = CCore::GetSingleton().GetLocalGUI()->GetMainMenu()->GetQuestionWindow();
-    pQuestionBox->Reset();
-    pQuestionBox->SetTitle(_("RESTART REQUIRED"));
-    pQuestionBox->SetMessage(strMessage);
-    pQuestionBox->SetButton(0, _("No"));
-    pQuestionBox->SetButton(1, _("Yes"));
-    pQuestionBox->SetCallback(RestartCallBack);
-    pQuestionBox->Show();
+    // Persist across Interface locale/skin rebuilds (they destroy MainMenu's QuestionBox)
+    CLocalGUI::GetSingleton().RequestRestartPrompt();
 }
 
 void DisconnectCallback(void* ptr, unsigned int uiButton)
@@ -2672,8 +2653,8 @@ void CSettings::ResetGTAVolume()
     // This will set the GTA volume to the GTA volume value in the settings,
     // and is not affected by the master volume setting.
     CGameSettings* gameSettings = CCore::GetSingleton().GetGame()->GetSettings();
-    gameSettings->SetRadioVolume(m_fRadioVolume * 64.0f);
-    gameSettings->SetSFXVolume(m_fSFXVolume * 64.0f);
+    gameSettings->SetRadioVolume(static_cast<unsigned char>(m_fRadioVolume * 64.0f + 0.5f));
+    gameSettings->SetSFXVolume(static_cast<unsigned char>(m_fSFXVolume * 64.0f + 0.5f));
     gameSettings->Save();
 }
 
@@ -2682,8 +2663,9 @@ void CSettings::SetRadioVolume(float fVolume)
     fVolume = std::max(0.0f, std::min(fVolume, 1.0f));
 
     m_fRadioVolume = fVolume;
+    CVARS_SET("cml_vol_radio", fVolume);
 
-    CCore::GetSingleton().GetGame()->GetSettings()->SetRadioVolume(m_fRadioVolume * CVARS_GET_VALUE<float>("mastervolume") * 64.0f);
+    CCore::GetSingleton().GetGame()->GetSettings()->SetRadioVolume(static_cast<unsigned char>(m_fRadioVolume * CVARS_GET_VALUE<float>("mastervolume") * 64.0f + 0.5f));
 }
 
 void CSettings::SetSFXVolume(float fVolume)
@@ -2691,8 +2673,9 @@ void CSettings::SetSFXVolume(float fVolume)
     fVolume = std::max(0.0f, std::min(fVolume, 1.0f));
 
     m_fSFXVolume = fVolume;
+    CVARS_SET("cml_vol_sfx", fVolume);
 
-    CCore::GetSingleton().GetGame()->GetSettings()->SetSFXVolume(m_fSFXVolume * CVARS_GET_VALUE<float>("mastervolume") * 64.0f);
+    CCore::GetSingleton().GetGame()->GetSettings()->SetSFXVolume(static_cast<unsigned char>(m_fSFXVolume * CVARS_GET_VALUE<float>("mastervolume") * 64.0f + 0.5f));
 }
 
 //

@@ -129,11 +129,10 @@ bool Splash::CreateSplashWindow(HINSTANCE instance)
         return false;
     }
 
-    // The source bitmap is 1000x500, but we render it at half size.
     SIZE monitorSize = GetPrimaryMonitorSize();
     UINT dpi = GetWindowDpi(window);
-    m_width = ScaleToDpi(500, dpi);
-    m_height = ScaleToDpi(250, dpi);
+    m_width = ScaleToDpi(640, dpi);
+    m_height = ScaleToDpi(320, dpi);
     int x = (monitorSize.cx - m_width) / 2;
     int y = (monitorSize.cy - m_height) / 2;
     MoveWindow(window, x, y, m_width, m_height, TRUE);
@@ -142,9 +141,9 @@ bool Splash::CreateSplashWindow(HINSTANCE instance)
     // Calculate the position and size of the loading bar.
     m_barLastUpdate = hrc::now();
     m_barX = {};
-    m_barY = ScaleToDpi(197, dpi);
+    m_barY = ScaleToDpi(252, dpi);
     m_barWidth = m_width;
-    m_barHeight = ScaleToDpi(5, dpi) + 1;  // We add 1 pixel because scaling can cause the bar to be too small.
+    m_barHeight = ScaleToDpi(7, dpi) + 1;
 
     m_windowClass = windowClass;
     m_window = window;

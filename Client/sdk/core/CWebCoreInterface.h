@@ -93,4 +93,6 @@ public:
                                         eWebFilterState state = eWebFilterState::WEBFILTER_ALL) = 0;
 
     virtual bool GetGPUEnabled() const noexcept = 0;
+
+    virtual SString GetPaintStats() = 0;
 };

@@ -123,6 +123,7 @@ bool CDebugHookManager::AddDebugHook(EDebugHookType hookType, const CLuaFunction
         MapInsert(info.allowedNameMap, allowedNameList[i]);
 
     hookInfoList.push_back(info);
+    CmlClearFunctionCache();
     return true;
 }
 
@@ -143,6 +144,7 @@ bool CDebugHookManager::RemoveDebugHook(EDebugHookType hookType, const CLuaFunct
         if ((*iter).pLuaMain == pLuaMain && (*iter).functionRef == functionRef)
         {
             hookInfoList.erase(iter);
+            CmlClearFunctionCache();
             return true;
         }
     }
@@ -159,6 +161,7 @@ bool CDebugHookManager::RemoveDebugHook(EDebugHookType hookType, const CLuaFunct
 ///////////////////////////////////////////////////////////////
 void CDebugHookManager::OnLuaMainDestroy(CLuaMain* pLuaMain)
 {
+    CmlClearFunctionCache();
     for (uint hookType = EDebugHook::PRE_EVENT; hookType < EDebugHook::MAX_DEBUG_HOOK_TYPE; hookType++)
     {
         std::vector<SDebugHookCallInfo>& hookInfoList = GetHookInfoListForType((EDebugHookType)hookType);
@@ -264,16 +267,26 @@ bool CDebugHookManager::OnPreFunction(lua_CFunction f, lua_State* luaVM, bool bA
     if (m_PreFunctionHookList.empty())
         return true;
 
+    SCmlFunctionHookCache& cache = CmlFunctionCacheEntry(f);
+    if (cache.ucPre == 1)
+        return true;
+
     CLuaCFunction* pFunction = CLuaCFunctions::GetFunction(f);
     if (!pFunction)
+    {
+        cache.ucPre = 1;
         return true;
+    }
 
     const SString& strName = pFunction->GetName();
     bool           bNameMustBeExplicitlyAllowed = MustNameBeExplicitlyAllowed(strName);
 
-    // Check if named function is pre hooked
     if (!IsNameAllowed(strName, m_PreFunctionHookList, bNameMustBeExplicitlyAllowed))
+    {
+        cache.ucPre = 1;
         return true;
+    }
+    cache.ucPre = 2;
 
     CLuaArguments NewArguments;
     GetFunctionCallHookArguments(NewArguments, strName, luaVM, bAllowed);
@@ -295,16 +308,26 @@ void CDebugHookManager::OnPostFunction(lua_CFunction f, lua_State* luaVM)
     if (m_PostFunctionHookList.empty())
         return;
 
+    SCmlFunctionHookCache& cache = CmlFunctionCacheEntry(f);
+    if (cache.ucPost == 1)
+        return;
+
     CLuaCFunction* pFunction = CLuaCFunctions::GetFunction(f);
     if (!pFunction)
+    {
+        cache.ucPost = 1;
         return;
+    }
 
     const SString& strName = pFunction->GetName();
     bool           bNameMustBeExplicitlyAllowed = MustNameBeExplicitlyAllowed(strName);
 
-    // Check if named function is post hooked
     if (!IsNameAllowed(strName, m_PostFunctionHookList, bNameMustBeExplicitlyAllowed))
+    {
+        cache.ucPost = 1;
         return;
+    }
+    cache.ucPost = 2;
 
     CLuaArguments NewArguments;
     GetFunctionCallHookArguments(NewArguments, strName, luaVM, true);

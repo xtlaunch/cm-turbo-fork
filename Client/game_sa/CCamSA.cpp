@@ -28,7 +28,16 @@ CEntity* CCamSA::GetTargetEntity() const
 
 void CCamSA::SetTargetEntity(CEntity* pEntity)
 {
-    m_pInterface->CamTargetEntity = pEntity->GetInterface();
+    using FnRef = void(__thiscall*)(CEntitySAInterface*, CEntitySAInterface**);
+    CEntitySAInterface*  pNew = pEntity ? pEntity->GetInterface() : nullptr;
+    CEntitySAInterface*& pRef = m_pInterface->CamTargetEntity;
+    if (pRef == pNew)
+        return;
+    if (pRef && *reinterpret_cast<DWORD*>(pRef) != 0x863C40 && pGame->GetPools()->GetEntity(reinterpret_cast<DWORD*>(pRef)))
+        reinterpret_cast<FnRef>(0x571A00)(pRef, &pRef);
+    pRef = pNew;
+    if (pRef)
+        reinterpret_cast<FnRef>(0x571B70)(pRef, &pRef);
 }
 
 void CCamSA::GetDirection(float& fHorizontal, float& fVertical)

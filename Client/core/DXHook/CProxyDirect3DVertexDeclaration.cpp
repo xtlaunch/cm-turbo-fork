@@ -22,9 +22,10 @@
 CProxyDirect3DVertexDeclaration::CProxyDirect3DVertexDeclaration(IDirect3DDevice9* InD3DDevice9, IDirect3DVertexDeclaration9* pOriginal,
                                                                  CONST D3DVERTEXELEMENT9* pVertexElements)
 {
+    ms_pVTable = *reinterpret_cast<void**>(static_cast<IDirect3DVertexDeclaration9*>(this));
     m_pOriginal = pOriginal;
 
-    CProxyDirect3DDevice9::SD3DVertexDeclState info{};
+    CProxyDirect3DDevice9::SD3DVertexDeclState& info = m_info;
 
     // Calc and cache info
     for (uint i = 0; i < MAXD3DDECLLENGTH; i++)
@@ -32,6 +33,13 @@ CProxyDirect3DVertexDeclaration::CProxyDirect3DVertexDeclaration(IDirect3DDevice
         const D3DVERTEXELEMENT9& element = pVertexElements[i];
         if (element.Stream == 0xFF)
             break;
+
+        if (!m_bHasPosition && element.Usage == D3DDECLUSAGE_POSITION && element.Type == D3DDECLTYPE_FLOAT3)
+        {
+            m_bHasPosition = true;
+            m_wPositionStream = element.Stream;
+            m_wPositionOffset = element.Offset;
+        }
 
         switch (element.Stream)
         {
@@ -68,17 +76,6 @@ CProxyDirect3DVertexDeclaration::CProxyDirect3DVertexDeclaration(IDirect3DDevice
                 break;
         }
     }
-
-    // Add to cached info map
-    CScopedActiveProxyDevice proxyDevice;
-    if (proxyDevice)
-    {
-        MapSet(proxyDevice->m_VertexDeclMap, this, info);
-    }
-    else
-    {
-        WriteDebugEvent("Warning: Unable to cache vertex declaration info because proxy device is unavailable");
-    }
 }
 
 /////////////////////////////////////////////////////////////
@@ -90,12 +87,7 @@ CProxyDirect3DVertexDeclaration::CProxyDirect3DVertexDeclaration(IDirect3DDevice
 /////////////////////////////////////////////////////////////
 CProxyDirect3DVertexDeclaration::~CProxyDirect3DVertexDeclaration()
 {
-    // Remove from cached info map
-    CScopedActiveProxyDevice proxyDevice;
-    if (proxyDevice)
-    {
-        MapRemove(proxyDevice->m_VertexDeclMap, this);
-    }
+    CDirect3DEvents9::OnVertexDeclarationDestroy(this);
 }
 
 /////////////////////////////////////////////////////////////

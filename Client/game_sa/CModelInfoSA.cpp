@@ -17,6 +17,7 @@
 #include "CModelInfoSA.h"
 #include "CPedModelInfoSA.h"
 #include "CPedSA.h"
+#include "CPoolsSA.h"
 #include "CWorldSA.h"
 #include "gamesa_renderware.h"
 
@@ -102,6 +103,9 @@ CModelInfoSA::CModelInfoSA()
 
 CBaseModelInfoSAInterface* CModelInfoSA::GetInterface()
 {
+    if (m_dwModelID >= pGame->GetBaseIDforTXD())
+        return m_pInterface = nullptr;
+
     return m_pInterface = ppModelInfo[m_dwModelID];
 }
 
@@ -445,7 +449,8 @@ void CModelInfoSA::Remove()
 
 bool CModelInfoSA::UnloadUnused()
 {
-    if (m_pInterface->usNumberOfRefs == 0 && !m_pCustomClump && !m_pCustomColModel)
+    CBaseModelInfoSAInterface* pInterface = GetInterface();
+    if (pInterface && pInterface->usNumberOfRefs == 0 && !m_pCustomClump && !m_pCustomColModel)
     {
         pGame->GetStreaming()->RemoveModel(m_dwModelID);
         return true;
@@ -854,7 +859,7 @@ void CModelInfoSA::StaticResetTextureDictionaries()
 
 float CModelInfoSA::GetLODDistance()
 {
-    m_pInterface = ppModelInfo[m_dwModelID];
+    m_pInterface = GetInterface();
     if (m_pInterface)
         return m_pInterface->fLodDistanceUnscaled;
 
@@ -863,7 +868,7 @@ float CModelInfoSA::GetLODDistance()
 
 bool CModelInfoSA::SetTime(char cHourOn, char cHourOff)
 {
-    m_pInterface = ppModelInfo[m_dwModelID];
+    m_pInterface = GetInterface();
     if (!m_pInterface)
         return false;
 
@@ -882,7 +887,7 @@ bool CModelInfoSA::SetTime(char cHourOn, char cHourOff)
 
 bool CModelInfoSA::GetTime(char& cHourOn, char& cHourOff)
 {
-    m_pInterface = ppModelInfo[m_dwModelID];
+    m_pInterface = GetInterface();
     if (!m_pInterface)
         return false;
 
@@ -950,7 +955,7 @@ void CModelInfoSA::SetLODDistance(float fDistance, bool bOverrideMaxDistance)
         fDistance = std::min(fDistance, 325.f);
     }
 
-    m_pInterface = ppModelInfo[m_dwModelID];
+    m_pInterface = GetInterface();
     if (m_pInterface)
     {
         // Save default value if not done yet
@@ -971,6 +976,75 @@ void CModelInfoSA::StaticResetLodDistances()
     }
 
     ms_ModelDefaultLodDistanceMap.clear();
+}
+
+namespace
+{
+    std::map<DWORD, float> ms_FarDrawBaseDistance;
+
+    bool IsFarDrawExcluded(DWORD id)
+    {
+        static constexpr DWORD ranges[][2] = {
+            {910, 955},     {1700, 1776},   {2360, 2872},   {2880, 2882},   {13590, 13667}, {14383, 14495}, {14497, 14528}, {14530, 14540}, {14542, 14554},
+            {14556, 14556}, {14558, 14614}, {14616, 14630}, {14632, 14633}, {14635, 14641}, {14643, 14643}, {14650, 14657}, {14660, 14695}, {14699, 14728},
+            {14735, 14762}, {14764, 14765}, {14770, 14856}, {14858, 14883}, {14885, 14898}, {14900, 14903}, {15025, 15043}, {15046, 15064}, {18000, 18036},
+            {18038, 18075}, {18077, 18086}, {18088, 18092}, {18094, 18095}, {18098, 18101}, {18104, 18105}, {18109, 18109}, {18112, 18112}, {1327, 1572},
+        };
+        for (const auto& range : ranges)
+            if (id >= range[0] && id <= range[1])
+                return true;
+        return false;
+    }
+
+    float FarDrawDistance(DWORD id, float authored)
+    {
+        if (IsFarDrawExcluded(id))
+            return authored;
+        if (id <= 792 && authored <= 300.0f)
+            return 800.0f;
+        if (authored > 300.0f)
+            return std::max(authored, 1300.0f);
+        if (id <= 1572)
+            return 300.0f;
+        return authored;
+    }
+}
+
+float CModelInfoSA::StaticSetFarDrawDistance(bool bEnabled)
+{
+    for (std::map<DWORD, float>::const_iterator iter = ms_FarDrawBaseDistance.begin(); iter != ms_FarDrawBaseDistance.end(); ++iter)
+    {
+        std::map<DWORD, float>::iterator itDefault = ms_ModelDefaultLodDistanceMap.find(iter->first);
+        if (itDefault != ms_ModelDefaultLodDistanceMap.end())
+            itDefault->second = iter->second;
+        else if (CBaseModelInfoSAInterface* pInterface = ppModelInfo[iter->first])
+            pInterface->fLodDistanceUnscaled = iter->second;
+    }
+    ms_FarDrawBaseDistance.clear();
+
+    float fNormalDistance = 300.0f;
+    if (!bEnabled)
+        return fNormalDistance;
+
+    for (DWORD id = 615; id <= 18631; ++id)
+    {
+        CBaseModelInfoSAInterface* pInterface = ppModelInfo[id];
+        if (!pInterface || pInterface->fLodDistanceUnscaled <= 0.0f || MapContains(ms_ModelDefaultLodDistanceMap, id))
+            continue;
+        auto* pModel = static_cast<CModelInfoSA*>(pGame->GetModelInfo(id, true));
+        if (!pModel || pModel->m_pCustomClump || pModel->GetModelType() == eModelInfoType::TIME)
+            continue;
+        const float fAuthored = pInterface->fLodDistanceUnscaled;
+        const float fDistance = FarDrawDistance(id, fAuthored);
+        if (fAuthored <= 300.0f && !IsFarDrawExcluded(id))
+            fNormalDistance = std::max(fNormalDistance, fDistance);
+        if (fDistance != fAuthored)
+        {
+            ms_FarDrawBaseDistance[id] = fAuthored;
+            pInterface->fLodDistanceUnscaled = fDistance;
+        }
+    }
+    return fNormalDistance;
 }
 
 void CModelInfoSA::RestreamIPL()
@@ -1527,6 +1601,15 @@ bool CModelInfoSA::SetCustomModel(RpClump* pClump)
         case eModelInfoType::TIME:
             success = pGame->GetRenderWare()->ReplaceAllAtomicsInModel(pClump, static_cast<unsigned short>(m_dwModelID));
             break;
+        case eModelInfoType::UNKNOWN:
+            // Weapon models (321-372) may return UNKNOWN type during streaming. Using ReplaceAllAtomicsInModel
+            // for weapons would skip CWeaponModelInfo::SetClump, leaving the frame plugin's m_modelInfo NULL,
+            // which crashes in CVisibilityPlugins::RenderWeaponCB due to nullptr deref.
+            if (m_dwModelID >= 321 && m_dwModelID <= 372)
+                success = pGame->GetRenderWare()->ReplaceWeaponModel(pClump, static_cast<unsigned short>(m_dwModelID));
+            else
+                success = pGame->GetRenderWare()->ReplaceAllAtomicsInModel(pClump, static_cast<unsigned short>(m_dwModelID));
+            break;
         default:
             break;
     }
@@ -1570,6 +1653,9 @@ void CModelInfoSA::SetColModel(CColModel* pColModel)
             m_pOriginalColModelInterface = m_pInterface->pColModel;
             m_originalFlags = GetOriginalFlags();
         }
+
+        if (IsVehicle() && pColModelInterface->m_data)
+            pColModelInterface->m_data->m_flags &= ~2;
 
         // Apply some low-level hacks
         pColModelInterface->m_sphere.m_collisionSlot = 0xA9;
@@ -1745,14 +1831,19 @@ void CModelInfoSA::MakePedModel(char* szTexture)
 
 void CModelInfoSA::MakeObjectModel(ushort usBaseID)
 {
-    CBaseModelInfoSAInterface* m_pInterface = new CBaseModelInfoSAInterface();
+    // Allocate at least a CClumpModelInfoSAInterface: the base model's vtable (copied below) may be a
+    // CClumpModelInfo-derived one (e.g. weapons), whose GetAnimFileIndex() reads m_nAnimFileIndex at
+    // offset sizeof(CBaseModelInfoSAInterface). Allocating only the base size would make that an
+    // out-of-bounds read/write.
+    CClumpModelInfoSAInterface* m_pInterface = new CClumpModelInfoSAInterface();
 
     CBaseModelInfoSAInterface* pBaseObjectInfo = ppModelInfo[usBaseID];
-    MemCpyFast(m_pInterface, pBaseObjectInfo, sizeof(CBaseModelInfoSAInterface));
+    MemCpyFast(m_pInterface, pBaseObjectInfo, sizeof(CClumpModelInfoSAInterface));
     m_pInterface->usNumberOfRefs = 0;
     m_pInterface->pRwObject = nullptr;
     m_pInterface->usUnknown = 65535;
     m_pInterface->usDynamicIndex = 65535;
+    m_pInterface->m_nAnimFileIndex = 0xFFFFFFFF;
 
     ppModelInfo[m_dwModelID] = m_pInterface;
 
@@ -1823,6 +1914,8 @@ void CModelInfoSA::MakeVehicleAutomobile(ushort usBaseID)
     m_pInterface->pVisualInfo = nullptr;
     m_pInterface->usUnknown = 65535;
     m_pInterface->usDynamicIndex = 65535;
+    m_pInterface->pColModel = nullptr;
+    m_pInterface->usFlags &= ~0x880;
 
     ppModelInfo[m_dwModelID] = m_pInterface;
 
@@ -1837,6 +1930,10 @@ void CModelInfoSA::DeallocateModel(void)
     switch (GetModelType())
     {
         case eModelInfoType::VEHICLE:
+            ((void(__thiscall*)(CBaseModelInfoSAInterface*))0x4C4C40)(ppModelInfo[m_dwModelID]);
+            // Stop detached car parts referencing this model (they keep their source vehicle's
+            // model index for repainting, and would dereference the freed model info)
+            static_cast<CPoolsSA*>(pGame->GetPools())->ResetDetachedCarPartsRefModel(static_cast<std::uint16_t>(m_dwModelID));
             delete reinterpret_cast<CVehicleModelInfoSAInterface*>(ppModelInfo[m_dwModelID]);
             break;
         case eModelInfoType::PED:

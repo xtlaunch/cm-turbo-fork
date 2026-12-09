@@ -81,6 +81,7 @@ public:
     void                InitHooks_ProjectileCollisionFix();
     void                InitHooks_ObjectStreamerOptimization();
     void                InitHooks_Postprocess();
+    void                InitHooks_CmlProf();
     void                InitHooks_DeviceSelection();
     void                InitHooks_Explosions();
     void                InitHooks_Tasks();
@@ -320,6 +321,8 @@ public:
     virtual void FlushClothesCache();
     virtual void SetFastClothesLoading(EFastClothesLoading fastClothesLoading);
     virtual void SetLODSystemEnabled(bool bEnable);
+    void         SetFarDrawDistance(bool bEnabled, float fNormalDistance) override;
+    SString      GetVehicleStats() override;
     virtual void SetAltWaterOrderEnabled(bool bEnable);
 
     float GetAircraftMaxHeight() { return m_fAircraftMaxHeight; };

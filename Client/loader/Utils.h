@@ -82,6 +82,7 @@ SString GetInstallPathForLauncher();
 
 void            SetMTASAPathSource(bool bReadFromRegistry);
 SString         GetMTASAPath();
+SString         GetTurboVersionText();
 ePathResult     DiscoverGTAPath(bool bFindIfMissing);
 SString         GetGTAPath();
 bool            HasGTAPath();

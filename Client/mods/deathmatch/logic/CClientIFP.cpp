@@ -56,6 +56,11 @@ bool CClientIFP::Load(SString blockName, bool isRawData, SString input)
     }
 
     bool success = ReadIFPByVersion();
+    if (CmlOverrun())
+    {
+        m_bCmlDamaged = true;
+        success = false;
+    }
 
     if (success)
     {
@@ -123,6 +128,11 @@ void CClientIFP::ReadIFPVersion2(bool bAnp3)
 {
     SIFPHeaderV2 Header;
     ReadBuffer<SIFPHeaderV2>(&Header);
+    if (Header.TotalAnimations < 0 || static_cast<std::uint32_t>(Header.TotalAnimations) > GetRemainingBytesCount() / 28)
+    {
+        CmlSetOverrun();
+        Header.TotalAnimations = 0;
+    }
 
     m_pVecAnimations->resize(Header.TotalAnimations);
     for (auto& Animation : m_pIFPAnimations->vecAnimations)
@@ -241,7 +251,13 @@ std::int32_t CClientIFP::ReadSequenceVersion1(SAnim& Anim)
     RoundSize(Cpan.Base.Size);
     ReadBytes(&Anim, sizeof(SBase));
     RoundSize(Anim.Base.Size);
-    ReadBytes(&Anim.Name, Anim.Base.Size);
+    ReadBytesCapped(&Anim.Name, sizeof(SAnim) - sizeof(SBase), Anim.Base.Size);
+    Anim.Name[sizeof(Anim.Name) - 1] = '\0';
+    if (Anim.Frames < 0 || Anim.Frames > CML_IFP_MAX_FRAMES)
+    {
+        CmlSetOverrun();
+        Anim.Frames = 0;
+    }
 
     SString      strBoneName = ConvertStringToKey(Anim.Name);
     std::int32_t iBoneID = GetBoneIDFromName(strBoneName);
@@ -254,6 +270,12 @@ std::int32_t CClientIFP::ReadSequenceVersion1(SAnim& Anim)
 void CClientIFP::ReadSequenceVersion2(SSequenceHeaderV2& ObjectNode)
 {
     ReadBuffer<SSequenceHeaderV2>(&ObjectNode);
+    ObjectNode.Name[sizeof(ObjectNode.Name) - 1] = '\0';
+    if (ObjectNode.TotalFrames < 0 || ObjectNode.TotalFrames > CML_IFP_MAX_FRAMES)
+    {
+        CmlSetOverrun();
+        ObjectNode.TotalFrames = 0;
+    }
     SString strBoneName = ConvertStringToKey(ObjectNode.Name);
     SString strCorrectBoneName;
     if (ObjectNode.BoneID == eBoneType::UNKNOWN)
@@ -282,6 +304,11 @@ bool CClientIFP::ReadSequenceKeyFrames(std::unique_ptr<CAnimBlendSequence>& pAni
     size_t iSourceFrameSize = GetSourceFrameDataSize(iFrameType);
     if (iCompressedFrameSize == 0 || iSourceFrameSize == 0)
         return false;
+    if (iSourceFrameSize * static_cast<size_t>(cFrames) > GetRemainingBytesCount())
+    {
+        CmlSetOverrun();
+        return false;
+    }
 
     BYTE* pKeyFrames = m_pAnimManager->AllocateKeyFramesMemory(iCompressedFrameSize * cFrames);
     if (!pKeyFrames)
@@ -303,7 +330,12 @@ void CClientIFP::ReadHeaderVersion1(SInfo& Info)
     RoundSize(OffsetEOF);
     ReadBytes(&Info, sizeof(SBase));
     RoundSize(Info.Base.Size);
-    ReadBytes(&Info.Entries, Info.Base.Size);
+    ReadBytesCapped(&Info.Entries, sizeof(SInfo) - sizeof(SBase), Info.Base.Size);
+    if (Info.Entries < 0 || static_cast<std::uint32_t>(Info.Entries) > GetRemainingBytesCount() / 16)
+    {
+        CmlSetOverrun();
+        Info.Entries = 0;
+    }
 }
 
 void CClientIFP::ReadAnimationNameVersion1(SAnimation& IfpAnimation)
@@ -313,7 +345,7 @@ void CClientIFP::ReadAnimationNameVersion1(SAnimation& IfpAnimation)
     RoundSize(Name.Base.Size);
 
     char szAnimationName[24];
-    ReadStringNullTerminated(szAnimationName, Name.Base.Size);
+    ReadStringCapped(szAnimationName, sizeof(szAnimationName), Name.Base.Size);
     IfpAnimation.Name = szAnimationName;
     IfpAnimation.uiNameHash = HashString(IfpAnimation.Name.ToLower());
 }
@@ -323,7 +355,12 @@ void CClientIFP::ReadDgan(SDgan& Dgan)
     ReadBytes(&Dgan, sizeof(SBase) * 2);
     RoundSize(Dgan.Base.Size);
     RoundSize(Dgan.Info.Base.Size);
-    ReadBytes(&Dgan.Info.Entries, Dgan.Info.Base.Size);
+    ReadBytesCapped(&Dgan.Info.Entries, sizeof(SInfo) - sizeof(SBase), Dgan.Info.Base.Size);
+    if (Dgan.Info.Entries < 0 || Dgan.Info.Entries > CML_IFP_MAX_OBJECTS || static_cast<std::uint32_t>(Dgan.Info.Entries) > GetRemainingBytesCount() / 8)
+    {
+        CmlSetOverrun();
+        Dgan.Info.Entries = 0;
+    }
 }
 
 CClientIFP::eFrameType CClientIFP::ReadKfrm()
@@ -337,6 +374,12 @@ void CClientIFP::ReadAnimationHeaderVersion2(SAnimationHeaderV2& AnimationNode, 
 {
     ReadStringNullTerminated((char*)&AnimationNode.Name, sizeof(SAnimationHeaderV2::Name));
     ReadBuffer<std::int32_t>(&AnimationNode.TotalObjects);
+    if (AnimationNode.TotalObjects < 0 || AnimationNode.TotalObjects > CML_IFP_MAX_OBJECTS ||
+        static_cast<std::uint32_t>(AnimationNode.TotalObjects) > GetRemainingBytesCount() / sizeof(SSequenceHeaderV2))
+    {
+        CmlSetOverrun();
+        AnimationNode.TotalObjects = 0;
+    }
     if (bAnp3)
     {
         ReadBuffer<std::int32_t>(&AnimationNode.FrameSize);

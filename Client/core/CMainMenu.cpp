@@ -10,64 +10,20 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "CCmlMenuWeb.h"
+#include "CCmlAccount.h"
 #include <game/CGame.h>
 #include "CNewsBrowser.h"
-#include "CLanguageSelector.h"
 #include "CDiscordRichPresence.h"
-
-#define NATIVE_RES_X 1280.0f
-#define NATIVE_RES_Y 1024.0f
-
-#define NATIVE_BG_X 1280.0f
-#define NATIVE_BG_Y 649.0f
-
-#define NATIVE_LOGO_X 1058.0f
-#define NATIVE_LOGO_Y 540.0f
-
-#define CORE_MTA_MENUITEMS_START_X 0.168
 
 #define CORE_MTA_BG_MAX_ALPHA \
     1.00f  // ACHTUNG: Set to 1 for now due to GTA main menu showing through (no delay inserted between Entering game... and loading screen)
 #define CORE_MTA_BG_INGAME_ALPHA 0.90f
 #define CORE_MTA_FADER           0.05f  // 1/20
-#define CORE_MTA_FADER_CREDITS   0.01f
-
-#define CORE_MTA_HOVER_SCALE  1.0f
-#define CORE_MTA_NORMAL_SCALE 0.6f
-#define CORE_MTA_HOVER_ALPHA  1.0f
-#define CORE_MTA_NORMAL_ALPHA 0.6f
-
-#define CORE_MTA_HIDDEN_ALPHA   0.0f
-#define CORE_MTA_DISABLED_ALPHA 0.4f
-#define CORE_MTA_ENABLED_ALPHA  1.0f
-
-#define CORE_MTA_ANIMATION_TIME_IN  200
-#define CORE_MTA_ANIMATION_TIME_OUT 100
-#define CORE_MTA_MOVE_ANIM_TIME     600
-
-#define CORE_MTA_STATIC_BG "cgui\\images\\background.png"
-#define CORE_MTA_LOGO      "cgui\\images\\background_logo.png"
-#define CORE_MTA_FILLER    "cgui\\images\\mta_filler.png"
-#define CORE_MTA_VERSION   "cgui\\images\\version.png"
-
-static const SColor headlineColors[] = {SColorRGBA(233, 234, 106, 255), SColorRGBA(233 / 6 * 4, 234 / 6 * 4, 106 / 6 * 4, 255),
-                                        SColorRGBA(233 / 7 * 3, 234 / 7 * 3, 106 / 7 * 3, 255)};
-
-// Improve alignment with magical mystery values!
-static const int       BODGE_FACTOR_1 = -5;
-static const int       BODGE_FACTOR_2 = 5;
-static const int       BODGE_FACTOR_3 = -5;
-static const int       BODGE_FACTOR_4 = 5;
-static const CVector2D BODGE_FACTOR_5(0, -50);
-static const CVector2D BODGE_FACTOR_6(0, 100);
 
 CMainMenu::CMainMenu(CGUI* pManager)
 {
     m_pNewsBrowser = new CNewsBrowser();
-
-    ulPreviousTick = GetTickCount32();
-    m_pHoveredItem = NULL;
-    m_iMoveStartPos = 0;
 
     // Initialize
     m_pManager = pManager;
@@ -79,209 +35,7 @@ CMainMenu::CMainMenu(CGUI* pManager)
     m_ucFade = FADE_INVISIBLE;
     m_bCursorAlphaReset = false;
 
-    // Adjust window size to resolution
-    CVector2D ScreenSize = m_pManager->GetResolution();
-    m_ScreenSize = ScreenSize;
-
-    int iBackgroundX = 0;
-    int iBackgroundY = 0;
-    int iBackgroundSizeX = ScreenSize.fX;
-    int iBackgroundSizeY;
-
-    // First let's work out our x and y offsets
-    if (ScreenSize.fX > ScreenSize.fY)  // If the monitor is a normal landscape one
-    {
-        float iRatioSizeY = ScreenSize.fY / NATIVE_RES_Y;
-        m_iMenuSizeX = NATIVE_RES_X * iRatioSizeY;
-        m_iMenuSizeY = ScreenSize.fY;
-        m_iXOff = (ScreenSize.fX - m_iMenuSizeX) * 0.5f;
-        m_iYOff = 0;
-
-        float iRatioSizeX = ScreenSize.fX / NATIVE_RES_X;
-        iBackgroundSizeX = ScreenSize.fX;
-        iBackgroundSizeY = NATIVE_BG_Y * iRatioSizeX;
-    }
-    else  // Otherwise our monitor is in a portrait resolution, so we cant fill the background by y
-    {
-        float iRatioSizeX = ScreenSize.fX / NATIVE_RES_X;
-        m_iMenuSizeY = NATIVE_RES_Y * iRatioSizeX;
-        m_iMenuSizeX = ScreenSize.fX;
-        m_iXOff = 0;
-        m_iYOff = (ScreenSize.fY - m_iMenuSizeY) * 0.5f;
-
-        iBackgroundY = m_iYOff;
-        iBackgroundSizeX = m_iMenuSizeX;
-        iBackgroundSizeY = NATIVE_BG_Y * iRatioSizeX;
-    }
-    // First create our filler black background image, which covers the whole screen
-    m_pFiller = reinterpret_cast<CGUIStaticImage*>(pManager->CreateStaticImage());
-    m_pFiller->LoadFromFile(CORE_MTA_FILLER);
-    m_pFiller->SetVisible(false);
-    m_pFiller->MoveToBack();
-    m_pFiller->SetZOrderingEnabled(false);
-    m_pFiller->SetAlwaysOnTop(true);
-    m_pFiller->MoveToBack();
-    m_pFiller->SetSize(CVector2D(ScreenSize.fX, iBackgroundY), false);
-
-    // Background image
-    m_pBackground = reinterpret_cast<CGUIStaticImage*>(pManager->CreateStaticImage());
-    m_pBackground->LoadFromFile(CORE_MTA_STATIC_BG);
-    m_pBackground->SetProperty("InheritsAlpha", "False");
-    m_pBackground->SetPosition(CVector2D(iBackgroundX, iBackgroundY), false);
-    m_pBackground->SetSize(CVector2D(iBackgroundSizeX, iBackgroundSizeY), false);
-    m_pBackground->SetZOrderingEnabled(false);
-    m_pBackground->SetAlwaysOnTop(true);
-    m_pBackground->MoveToBack();
-    m_pBackground->SetAlpha(0);
-    m_pBackground->SetVisible(false);
-
-    m_pFiller2 = reinterpret_cast<CGUIStaticImage*>(pManager->CreateStaticImage());
-    m_pFiller2->LoadFromFile(CORE_MTA_FILLER);
-    m_pFiller2->SetVisible(false);
-    m_pFiller2->SetZOrderingEnabled(false);
-    m_pFiller2->SetAlwaysOnTop(true);
-    m_pFiller2->MoveToBack();
-    m_pFiller2->SetPosition(CVector2D(0, iBackgroundY + iBackgroundSizeY));
-    m_pFiller2->SetSize(ScreenSize, false);
-
-    m_pCanvas = reinterpret_cast<CGUIScrollPane*>(pManager->CreateScrollPane());
-    m_pCanvas->SetProperty("ContentPaneAutoSized", "False");
-    m_pCanvas->SetPosition(CVector2D(m_iXOff, m_iYOff), false);
-    m_pCanvas->SetSize(CVector2D(m_iMenuSizeX, m_iMenuSizeY), false);
-    m_pCanvas->SetZOrderingEnabled(false);
-    m_pCanvas->SetAlwaysOnTop(true);
-    m_pCanvas->MoveToBack();
-    m_pCanvas->SetVisible(false);
-
-    // Create our MTA logo
-    CVector2D logoSize = CVector2D((NATIVE_LOGO_X / NATIVE_RES_X) * m_iMenuSizeX, (NATIVE_LOGO_Y / NATIVE_RES_Y) * m_iMenuSizeY);
-    m_pLogo = reinterpret_cast<CGUIStaticImage*>(pManager->CreateStaticImage(m_pCanvas));
-    m_pLogo->LoadFromFile(CORE_MTA_LOGO);
-    m_pLogo->SetProperty("InheritsAlpha", "False");
-    m_pLogo->SetSize(logoSize, false);
-    m_pLogo->SetPosition(CVector2D(0.5f * m_iMenuSizeX - logoSize.fX / 2, 0.365f * m_iMenuSizeY - logoSize.fY / 2), false);
-    m_pLogo->SetZOrderingEnabled(false);
-
-    // Create the image showing the version number
-    m_pVersion = reinterpret_cast<CGUIStaticImage*>(pManager->CreateStaticImage());
-    m_pVersion->LoadFromFile(CORE_MTA_VERSION);
-    m_pVersion->SetParent(m_pCanvas);
-    m_pVersion->SetPosition(CVector2D(0.855f, 0.512f), true);
-    m_pVersion->SetSize(CVector2D((32 / NATIVE_RES_X) * m_iMenuSizeX, (32 / NATIVE_RES_Y) * m_iMenuSizeY), false);
-    m_pVersion->SetProperty("InheritsAlpha", "False");
-
-    float fBase = 0.613f;
-    float fGap = 0.043f;
-    // Our disconnect item is shown/hidden dynamically, so we store it seperately
-    m_pDisconnect = CreateItem(MENU_ITEM_DISCONNECT, "menu_disconnect.png", CVector2D(0.168f, fBase + fGap * 0));
-    m_pDisconnect->image->SetVisible(false);
-
-    // Create the menu items
-    // Filepath, Relative position, absolute native size
-    // And the font for the graphics is ?
-    m_menuItems.push_back(CreateItem(MENU_ITEM_QUICK_CONNECT, "menu_quick_connect.png", CVector2D(0.168f, fBase + fGap * 0)));
-    m_menuItems.push_back(CreateItem(MENU_ITEM_BROWSE_SERVERS, "menu_browse_servers.png", CVector2D(0.168f, fBase + fGap * 1)));
-    m_menuItems.push_back(CreateItem(MENU_ITEM_HOST_GAME, "menu_host_game.png", CVector2D(0.168f, fBase + fGap * 2)));
-    m_menuItems.push_back(CreateItem(MENU_ITEM_MAP_EDITOR, "menu_map_editor.png", CVector2D(0.168f, fBase + fGap * 3)));
-    m_menuItems.push_back(CreateItem(MENU_ITEM_SETTINGS, "menu_settings.png", CVector2D(0.168f, fBase + fGap * 4)));
-    m_menuItems.push_back(CreateItem(MENU_ITEM_ABOUT, "menu_about.png", CVector2D(0.168f, fBase + fGap * 5)));
-    m_menuItems.push_back(CreateItem(MENU_ITEM_QUIT, "menu_quit.png", CVector2D(0.168f, fBase + fGap * 6)));
-
-    // We store the position of the top item, and the second item.  These will be useful later
-    float fFirstItemSize = m_menuItems.front()->image->GetSize(false).fY;
-    float fSecondItemSize = m_menuItems[1]->image->GetSize(false).fY;
-
-    m_iFirstItemCentre = (m_menuItems.front()->image)->GetPosition().fY + fFirstItemSize * 0.5f;
-    m_iSecondItemCentre = (m_menuItems[1]->image)->GetPosition().fY + fSecondItemSize * 0.5f;
-
-    // Store some mouse over bounding box positions
-    m_menuAX = (0.168f * m_iMenuSizeX) + m_iXOff;                                                            // Left side of the items
-    m_menuAY = m_iFirstItemCentre - fFirstItemSize * (CORE_MTA_HOVER_SCALE / CORE_MTA_NORMAL_SCALE) * 0.5f;  // Top side of the items
-    m_menuBX = m_menuAX + ((390 / NATIVE_RES_X) * m_iMenuSizeX);  // Right side of the items. We add the longest picture (browse_servers)
-    m_menuAY += BODGE_FACTOR_1;
-
-    m_pMenuArea = reinterpret_cast<CGUIStaticImage*>(pManager->CreateStaticImage(m_pCanvas));
-    m_pMenuArea->LoadFromFile(CORE_MTA_FILLER);
-    m_pMenuArea->SetPosition(CVector2D(m_menuAX - m_iXOff, m_menuAY - m_iYOff) + BODGE_FACTOR_5, false);
-    m_pMenuArea->SetSize(CVector2D(m_menuBX - m_menuAX, m_menuBY - m_menuAY) + BODGE_FACTOR_6, false);
-    m_pMenuArea->SetAlpha(0);
-    m_pMenuArea->SetZOrderingEnabled(false);
-    m_pMenuArea->SetClickHandler(GUI_CALLBACK_MOUSE(&CMainMenu::OnMenuClick, this));
-    m_pMenuArea->SetMouseEnterHandler(GUI_CALLBACK(&CMainMenu::OnMenuEnter, this));
-    m_pMenuArea->SetMouseLeaveHandler(GUI_CALLBACK(&CMainMenu::OnMenuExit, this));
-
-    m_pLatestNews = reinterpret_cast<CGUIStaticImage*>(pManager->CreateStaticImage());
-    if (!m_pLatestNews->LoadFromFile(PathJoin(g_pCore->GetLocalization()->GetLanguageDirectory(), "latest_news.png")))
-    {
-        // Load en_US if no localization is available
-        auto pLanguage = g_pLocalization->GetLanguage("en_US");
-        m_pLatestNews->LoadFromFile(PathJoin(g_pCore->GetLocalization()->GetLanguageDirectory(pLanguage), "latest_news.png"));
-    }
-    m_pLatestNews->SetParent(m_pCanvas);
-    m_pLatestNews->SetProperty("InheritsAlpha", "False");
-    CVector2D vecNativeSize;
-    m_pLatestNews->GetNativeSize(vecNativeSize);
-    float fDrawSizeX = (vecNativeSize.fX / NATIVE_RES_X) * m_iMenuSizeX;
-    float fDrawSizeY = (vecNativeSize.fY / NATIVE_RES_Y) * m_iMenuSizeY;
-    m_pLatestNews->SetSize(CVector2D(fDrawSizeX, fDrawSizeY), false);
-    float fDrawPosX = 0.83f * m_iMenuSizeX - fDrawSizeX;  // Right aligned
-    float fDrawPosY = 0.61f * m_iMenuSizeY;
-    m_pLatestNews->SetPosition(CVector2D(fDrawPosX, fDrawPosY), false);
-    m_pLatestNews->SetVisible(false);
-
-    // Create news item stuff
-    fDrawPosX -= 25;
-    fDrawPosY += fDrawSizeY + 3;
-    for (uint i = 0; i < CORE_MTA_NEWS_ITEMS; i++)
-    {
-        fDrawPosY += 20;
-        // Create our shadow and item
-        CGUILabel* pItemShadow = reinterpret_cast<CGUILabel*>(m_pManager->CreateLabel(m_pCanvas, " "));
-        CGUILabel* pItem = reinterpret_cast<CGUILabel*>(m_pManager->CreateLabel(m_pCanvas, " "));
-
-        pItem->SetFont("sans");
-        pItemShadow->SetFont("sans");
-        pItem->SetHorizontalAlign(CGUI_ALIGN_RIGHT);
-        pItemShadow->SetHorizontalAlign(CGUI_ALIGN_RIGHT);
-
-        pItem->SetSize(CVector2D(fDrawSizeX, 14), false);
-        pItemShadow->SetSize(CVector2D(fDrawSizeX, 15), false);
-
-        pItem->SetPosition(CVector2D(fDrawPosX, fDrawPosY), false);
-        pItemShadow->SetPosition(CVector2D(fDrawPosX + 1, fDrawPosY + 1), false);
-
-        pItemShadow->SetTextColor(112, 112, 112);
-
-        // Set the handlers
-        pItem->SetClickHandler(GUI_CALLBACK(&CMainMenu::OnNewsButtonClick, this));
-
-        // Store the item in the array
-        m_pNewsItemLabels[i] = pItem;
-        m_pNewsItemShadowLabels[i] = pItemShadow;
-
-        // Create our date label
-        fDrawPosY += 15;
-        CGUILabel* pItemDate = reinterpret_cast<CGUILabel*>(m_pManager->CreateLabel(m_pCanvas, " "));
-
-        pItemDate->SetFont("default-small");
-        pItemDate->SetHorizontalAlign(CGUI_ALIGN_RIGHT);
-
-        pItemDate->SetSize(CVector2D(fDrawSizeX, 13), false);
-        pItemDate->SetPosition(CVector2D(fDrawPosX, fDrawPosY), false);
-
-        m_pNewsItemDateLabels[i] = pItemDate;
-
-        // Create 'NEW' sticker
-        CGUILabel*& pLabel = m_pNewsItemNEWLabels[i];
-        pLabel = reinterpret_cast<CGUILabel*>(pManager->CreateLabel(m_pCanvas, "NEW"));
-        pLabel->SetFont("default-small");
-        pLabel->SetTextColor(255, 0, 0);
-        pLabel->AutoSize(pLabel->GetText().c_str());
-        pLabel->SetAlpha(0.7f);
-        pLabel->SetVisible(false);
-    }
-
-    m_pLogo->MoveToBack();
+    m_ScreenSize = m_pManager->GetResolution();
 
     // Submenus
     m_ServerBrowser.SetVisible(false);
@@ -289,7 +43,6 @@ CMainMenu::CMainMenu(CGUI* pManager)
     m_Settings.SetVisible(false);
     m_Credits.SetVisible(false);
     m_pNewsBrowser->SetVisible(false);
-    m_pLanguageSelector = new CLanguageSelector(m_pCanvas);
 
     // We're not ingame
     SetIsIngame(false);
@@ -317,161 +70,123 @@ CMainMenu::CMainMenu(CGUI* pManager)
     if (CXMLNode* pOldNode = pConfig->FindSubNode(CONFIG_NODE_SERVER_INT))
         pConfig->DeleteSubNode(pOldNode);
 
-#ifdef CI_BUILD
-    // Add feature branch alert
-    m_pFeatureBranchAlertTexture.reset(reinterpret_cast<CGUITexture*>(m_pManager->CreateTexture()));
-    std::int32_t buffer = 0xFFFF0000;
-    m_pFeatureBranchAlertTexture->LoadFromMemory(&buffer, 1, 1);  // HACK: Load red dot
-
-    m_pFeatureBranchAlertImage.reset(reinterpret_cast<CGUIStaticImage*>(m_pManager->CreateStaticImage(m_pBackground)));
-    m_pFeatureBranchAlertImage->LoadFromTexture(m_pFeatureBranchAlertTexture.get());
-    m_pFeatureBranchAlertImage->SetPosition({0.0f, 0.0f}, false);
-    m_pFeatureBranchAlertImage->SetSize({ScreenSize.fX, 35.0f});
-
-    m_pFeatureBranchAlertLabel.reset(reinterpret_cast<CGUILabel*>(m_pManager->CreateLabel(m_pFeatureBranchAlertImage.get())));
-    m_pFeatureBranchAlertLabel->SetText(
-        _("You are using a feature-branch build! This is a test build only which cannot be used to connect to public servers!"));
-    m_pFeatureBranchAlertLabel->SetPosition({0.0f, 0.0f}, false);
-    m_pFeatureBranchAlertLabel->SetSize({ScreenSize.fX, 35.0f});
-    m_pFeatureBranchAlertLabel->SetFont("clear-normal");
-    m_pFeatureBranchAlertLabel->SetHorizontalAlign(CGUI_ALIGN_HORIZONTALCENTER);
-    m_pFeatureBranchAlertLabel->SetVerticalAlign(CGUI_ALIGN_VERTICALCENTER);
-#endif
-
-#if _WIN32_WINNT <= _WIN32_WINNT_WINXP
-    // Add annonying alert
-    m_pAlertTexture.reset(reinterpret_cast<CGUITexture*>(m_pManager->CreateTexture()));
-    std::int32_t buffer = 0xFFFF0000;
-    m_pAlertTexture->LoadFromMemory(&buffer, 1, 1);  // HACK: Load red dot
-
-    m_pAlertImage.reset(reinterpret_cast<CGUIStaticImage*>(m_pManager->CreateStaticImage(m_pBackground)));
-    m_pAlertImage->LoadFromTexture(m_pAlertTexture.get());
-    m_pAlertImage->SetPosition({0.0f, 0.0f}, false);
-    m_pAlertImage->SetSize({ScreenSize.fX, 20.0f});
-
-    #define XP_VISTA_WARNING _("MTA will not receive updates on XP/Vista after July 2019.\n\nUpgrade Windows to play on the latest servers.")
-    m_pAlertLabel.reset(reinterpret_cast<CGUILabel*>(m_pManager->CreateLabel(m_pAlertImage.get(), XP_VISTA_WARNING)));
-    m_pAlertLabel->SetPosition({0.0f, 2.0f}, false);
-    m_pAlertLabel->SetSize({ScreenSize.fX, 20.0f});
-    m_pAlertLabel->SetHorizontalAlign(CGUI_ALIGN_HORIZONTALCENTER);
-#endif
+    m_pCml = new CCmlMenuWeb(this);
 }
 
 CMainMenu::~CMainMenu()
 {
-    auto destroyElement = [this](auto*& element)
-    {
-        if (!element)
-            return;
-        m_pManager->DestroyElementRecursive(element);
-        element = nullptr;
-    };
-
-    for (uint i = 0; i < CORE_MTA_NEWS_ITEMS; ++i)
-    {
-        destroyElement(m_pNewsItemLabels[i]);
-        destroyElement(m_pNewsItemShadowLabels[i]);
-        destroyElement(m_pNewsItemDateLabels[i]);
-        destroyElement(m_pNewsItemNEWLabels[i]);
-    }
-
-    for (sMenuItem* pItem : m_menuItems)
-    {
-        if (!pItem || pItem == m_pDisconnect)
-            continue;
-
-        if (pItem->image)
-        {
-            m_pManager->DestroyElementRecursive(pItem->image);
-            pItem->image = nullptr;
-        }
-
-        delete pItem;
-    }
-    m_menuItems.clear();
-    m_unhoveredItems.clear();
-    m_pHoveredItem = nullptr;
-
-    if (m_pDisconnect)
-    {
-        if (m_pDisconnect->image)
-        {
-            m_pManager->DestroyElementRecursive(m_pDisconnect->image);
-            m_pDisconnect->image = nullptr;
-        }
-
-        delete m_pDisconnect;
-        m_pDisconnect = nullptr;
-    }
-
-    delete m_pLanguageSelector;
-    m_pLanguageSelector = nullptr;
-
+    SAFE_DELETE(m_pCml);
     delete m_pNewsBrowser;
     m_pNewsBrowser = nullptr;
-
-    destroyElement(m_pMenuArea);
-    destroyElement(m_pLogo);
-    destroyElement(m_pLatestNews);
-    destroyElement(m_pVersion);
-
-    destroyElement(m_pCanvas);
-    destroyElement(m_pBackground);
-    destroyElement(m_pFiller);
-    destroyElement(m_pFiller2);
 }
 
-void CMainMenu::SetMenuVerticalPosition(int iPosY)
+static bool    CmlValidAddress(const SString& strAddr);
+static SString CmlIdForConn(const SString& strConn);
+
+namespace
 {
-    if (m_pHoveredItem)
+    std::map<SString, unsigned int> g_CmlPlay;
+    bool                            g_bCmlPlayLoaded = false;
+    bool                            g_bCmlPlayDirty = false;
+    DWORD                           g_dwCmlPlayTick = 0;
+    DWORD                           g_dwCmlPlaySaveAt = 0;
+    DWORD                           g_dwCmlPlayMs = 0;
+    SString                         g_strCmlPlayId;
+
+    void CmlPlayLoad()
     {
-        m_unhoveredItems.insert(m_pHoveredItem);
-        m_pHoveredItem = NULL;
+        if (g_bCmlPlayLoaded)
+            return;
+        g_bCmlPlayLoaded = true;
+        SString strRaw;
+        CVARS_GET("cml_playtime", strRaw);
+        std::vector<SString> items;
+        strRaw.Split(";", items);
+        for (const SString& item : items)
+        {
+            const size_t uiEq = item.rfind('=');
+            if (uiEq == std::string::npos || uiEq == 0 || uiEq > 80)
+                continue;
+            const unsigned long ulSec = strtoul(item.substr(uiEq + 1).c_str(), nullptr, 10);
+            if (ulSec > 0 && ulSec < 0x7FFFFFFF)
+                g_CmlPlay[item.substr(0, uiEq)] = static_cast<unsigned int>(ulSec);
+        }
     }
 
-    float fFirstItemSize = m_menuItems.front()->image->GetSize(false).fY;
-    int   iMoveY = iPosY - m_menuItems.front()->image->GetPosition(false).fY - fFirstItemSize * 0.5f;
-
-    std::deque<sMenuItem*>::iterator it = m_menuItems.begin();
-    for (it; it != m_menuItems.end(); it++)
+    void CmlPlaySave()
     {
-        CVector2D vOrigPos = (*it)->image->GetPosition(false);
-        (*it)->drawPositionY = (*it)->drawPositionY + iMoveY;
-        (*it)->image->SetPosition(CVector2D(vOrigPos.fX, vOrigPos.fY + iMoveY), false);
+        if (!g_bCmlPlayDirty)
+            return;
+        g_bCmlPlayDirty = false;
+        std::vector<std::pair<SString, unsigned int>> list(g_CmlPlay.begin(), g_CmlPlay.end());
+        std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        if (list.size() > 40)
+            list.resize(40);
+        SString strOut;
+        for (const auto& item : list)
+            strOut += SString("%s%s=%u", strOut.empty() ? "" : ";", *item.first, item.second);
+        CVARS_SET("cml_playtime", strOut);
+        CCore::GetSingleton().SaveConfig();
     }
-
-    m_menuAY = m_menuAY + iMoveY;
-    m_menuBY = m_menuBY + iMoveY;
-    m_pMenuArea->SetPosition(CVector2D(m_menuAX - m_iXOff, m_menuAY - m_iYOff) + BODGE_FACTOR_5, false);
-    m_pMenuArea->SetSize(CVector2D(m_menuBX - m_menuAX, m_menuBY - m_menuAY) + BODGE_FACTOR_6, false);
 }
 
-void CMainMenu::SetMenuUnhovered()  // Dehighlight all our items
+void CMainMenu::CmlPlayPulse()
 {
-    if (m_bIsIngame)  // CEGUI hack
+    const DWORD dwNow = static_cast<DWORD>(GetTickCount32());
+    const DWORD dwStep = dwNow - g_dwCmlPlayTick;
+    if (g_dwCmlPlayTick && dwStep < 1000)
+        return;
+    g_dwCmlPlayTick = dwNow;
+    CmlPlayLoad();
+
+    SString strId;
+    if (m_bIsIngame && CCore::GetSingleton().IsConnected())
     {
-        float fAlpha = m_pDisconnect->image->GetAlpha();
-        m_pDisconnect->image->SetAlpha(0.35f);
-        m_pDisconnect->image->SetAlpha(fAlpha);
-        SetItemHoverProgress(m_pDisconnect, 0, false);
+        SString strHost;
+        int     iPort = 0;
+        CVARS_GET("host", strHost);
+        CVARS_GET("port", iPort);
+        if (strHost == "localhost")
+            strHost = "127.0.0.1";
+        const SString strConn = strHost.empty() ? SString() : SString("%s:%d", *strHost, iPort);
+        if (CmlValidAddress(strConn) && strHost != "127.0.0.1")
+            strId = CmlIdForConn(strConn);
     }
-    m_pHoveredItem = NULL;
-    std::deque<sMenuItem*>::iterator it = m_menuItems.begin();
-    for (it; it != m_menuItems.end(); it++)
+
+    if (strId != g_strCmlPlayId)
     {
-        SetItemHoverProgress((*it), 0, false);
+        g_strCmlPlayId = strId;
+        g_dwCmlPlayMs = 0;
+        if (strId.empty())
+        {
+            CmlPlaySave();
+            m_bCmlListsDirty = true;
+        }
+        return;
+    }
+    if (strId.empty())
+        return;
+
+    g_dwCmlPlayMs += std::min<DWORD>(dwStep, 5000);
+    if (g_dwCmlPlayMs >= 1000)
+    {
+        g_CmlPlay[strId] += g_dwCmlPlayMs / 1000;
+        g_dwCmlPlayMs %= 1000;
+        g_bCmlPlayDirty = true;
+    }
+    if (dwNow - g_dwCmlPlaySaveAt >= 120000)
+    {
+        g_dwCmlPlaySaveAt = dwNow;
+        CmlPlaySave();
+        m_bCmlListsDirty = true;
     }
 }
 
 void CMainMenu::Update()
 {
+    CmlPlayPulse();
     if (g_pCore->GetDiagnosticDebug() == EDiagnosticDebug::JOYSTICK_0000)
-    {
-        m_pFiller->SetVisible(false);
-        m_pFiller2->SetVisible(false);
-        m_pBackground->SetVisible(false);
         m_bHideGame = false;
-    }
 
     if (m_bFrameDelay)
     {
@@ -486,133 +201,10 @@ void CMainMenu::Update()
     m_Credits.Update();
     m_Settings.Update();
 
-    unsigned long ulCurrentTick = GetTickCount32();
-    unsigned long ulTimePassed = ulCurrentTick - ulPreviousTick;
-
     if (m_bHideGame)
         m_pGraphics->DrawRectangle(0, 0, m_ScreenSize.fX, m_ScreenSize.fY, 0xFF000000);
 
-    if (m_bIsIngame)  // CEGUI hack
-    {
-        float fAlpha = m_pDisconnect->image->GetAlpha();
-        m_pDisconnect->image->SetAlpha(0.35f);
-        m_pDisconnect->image->SetAlpha(fAlpha);
-    }
-
-    if (m_bIsFullyVisible)
-    {
-        // Grab our cursor position
-        tagPOINT cursor;
-        GetCursorPos(&cursor);
-
-        HWND hookedWindow = CCore::GetSingleton().GetHookedWindow();
-
-        tagPOINT windowPos = {0};
-        ClientToScreen(hookedWindow, &windowPos);
-
-        CVector2D vecResolution = CCore::GetSingleton().GetGUI()->GetResolution();
-        cursor.x -= windowPos.x;
-        cursor.y -= windowPos.y;
-        if (cursor.x < 0)
-            cursor.x = 0;
-        else if (cursor.x > (long)vecResolution.fX)
-            cursor.x = (long)vecResolution.fX;
-        if (cursor.y < 0)
-            cursor.y = 0;
-        else if (cursor.y > (long)vecResolution.fY)
-            cursor.y = (long)vecResolution.fY;
-
-        // If we're within our highlight bounding box
-        if (m_bMouseOverMenu && (cursor.x > m_menuAX) && (cursor.y > m_menuAY + BODGE_FACTOR_3) && (cursor.x < m_menuBX) &&
-            (cursor.y < m_menuBY + BODGE_FACTOR_4))
-        {
-            float fHoveredIndex = ((cursor.y - m_menuAY) / (float)(m_menuBY - m_menuAY) * m_menuItems.size());
-            fHoveredIndex = Clamp<float>(0, fHoveredIndex, m_menuItems.size() - 1);
-            sMenuItem* pItem = m_menuItems[(int)floor(fHoveredIndex)];
-            int        iSizeX = (pItem->nativeSizeX / NATIVE_RES_X) * m_iMenuSizeX;
-
-            if (cursor.x < (iSizeX + m_menuAX))
-            {
-                if ((m_pHoveredItem) && (m_pHoveredItem != pItem))
-                {
-                    m_unhoveredItems.insert(m_pHoveredItem);
-                    m_pHoveredItem = pItem;
-                }
-                else
-                {
-                    m_pHoveredItem = NULL;
-                }
-                m_pHoveredItem = pItem;
-            }
-            else if (m_pHoveredItem)
-            {
-                m_unhoveredItems.insert(m_pHoveredItem);
-                m_pHoveredItem = NULL;
-            }
-
-            if (m_pHoveredItem)
-            {
-                float progress = m_pHoveredItem->animProgress + ((float)ulTimePassed / CORE_MTA_ANIMATION_TIME_IN);
-                MapRemove(m_unhoveredItems, m_pHoveredItem);
-                SetItemHoverProgress(m_pHoveredItem, progress, true);
-            }
-        }
-        else if (m_pHoveredItem)
-        {
-            m_unhoveredItems.insert(m_pHoveredItem);
-            m_pHoveredItem = NULL;
-        }
-
-        // Let's unhover our recently un-moused over items
-        std::set<sMenuItem*>::iterator it = m_unhoveredItems.begin();
-        while (it != m_unhoveredItems.end())
-        {
-            // Let's work out what the target progress should be by working out the time passed
-            // Min of 0.5 progress fixes occasional graphical glitchekal
-            float newProgress =
-                (*it)->animProgress - std::min(0.5f, ((float)ulTimePassed / CORE_MTA_ANIMATION_TIME_OUT) * (CORE_MTA_HOVER_ALPHA - CORE_MTA_NORMAL_ALPHA));
-            if (SetItemHoverProgress((*it), newProgress, false))
-            {
-                std::set<sMenuItem*>::iterator itToErase = it++;
-                m_unhoveredItems.erase(itToErase);
-            }
-            else
-                it++;
-        }
-    }
-
-    if (m_iMoveStartPos)
-    {
-        float fTickDifference = ulCurrentTick - m_ulMoveStartTick;
-        float fMoveTime = (fTickDifference / CORE_MTA_MOVE_ANIM_TIME);
-        fMoveTime = Clamp<float>(0, fMoveTime, 1);
-        // Use OutQuad easing to smoothen the movement
-        fMoveTime = -fMoveTime * (fMoveTime - 2);
-
-        SetMenuVerticalPosition(fMoveTime * (m_iMoveTargetPos - m_iMoveStartPos) + m_iMoveStartPos);
-        m_pDisconnect->image->SetAlpha(m_bIsIngame ? fMoveTime * CORE_MTA_NORMAL_ALPHA : (1 - fMoveTime) * CORE_MTA_NORMAL_ALPHA);
-
-        if (fMoveTime == 1)
-        {
-            m_iMoveStartPos = 0;
-            if (!m_bIsIngame)
-                m_pDisconnect->image->SetVisible(false);
-            else
-            {
-                m_menuItems.push_front(m_pDisconnect);
-
-                m_pDisconnect->image->SetVisible(true);
-
-                float fTopItemSize = m_pDisconnect->image->GetSize(false).fY;
-                float fTopItemCentre = m_pDisconnect->image->GetPosition(false).fY + fTopItemSize * 0.5f;
-                m_menuAY = fTopItemCentre - fTopItemSize * (CORE_MTA_HOVER_SCALE / CORE_MTA_NORMAL_SCALE) * 0.5f;  // Top side of the items
-                m_menuAY += BODGE_FACTOR_1;
-
-                m_pMenuArea->SetPosition(CVector2D(m_menuAX - m_iXOff, m_menuAY - m_iYOff) + BODGE_FACTOR_5, false);
-                m_pMenuArea->SetSize(CVector2D(m_menuBX - m_menuAX, m_menuBY - m_menuAY) + BODGE_FACTOR_6, false);
-            }
-        }
-    }
+    CmlDrawBoot();
 
     // Fade in
     if (m_ucFade == FADE_IN)
@@ -621,11 +213,6 @@ void CMainMenu::Update()
         m_fFader += CORE_MTA_FADER;
 
         float fFadeTarget = m_bIsIngame ? CORE_MTA_BG_INGAME_ALPHA : CORE_MTA_BG_MAX_ALPHA;
-
-        m_pFiller->SetAlpha(Clamp<float>(0.f, m_fFader, CORE_MTA_BG_MAX_ALPHA));
-        m_pFiller2->SetAlpha(Clamp<float>(0.f, m_fFader, CORE_MTA_BG_MAX_ALPHA));
-        m_pCanvas->SetAlpha(Clamp<float>(0.f, m_fFader, CORE_MTA_BG_MAX_ALPHA));
-        m_pBackground->SetAlpha(Clamp<float>(0.f, m_fFader, CORE_MTA_BG_MAX_ALPHA));
 
         if (m_fFader > 0.0f)
         {
@@ -656,11 +243,6 @@ void CMainMenu::Update()
     {
         m_fFader -= CORE_MTA_FADER;
 
-        m_pFiller->SetAlpha(Clamp(0.f, m_fFader, CORE_MTA_BG_MAX_ALPHA));
-        m_pFiller2->SetAlpha(Clamp(0.f, m_fFader, CORE_MTA_BG_MAX_ALPHA));
-        m_pCanvas->SetAlpha(Clamp(0.f, m_fFader, CORE_MTA_BG_MAX_ALPHA));
-        m_pBackground->SetAlpha(Clamp(0.f, m_fFader, CORE_MTA_BG_MAX_ALPHA));
-
         if (m_fFader < 1.0f)
         {
             m_bIsVisible = false;  // Make cursor disappear faster
@@ -673,13 +255,13 @@ void CMainMenu::Update()
             m_bIsFullyVisible = false;
             m_ucFade = FADE_INVISIBLE;
             m_bIsVisible = false;
-
-            // Turn the widgets invisible
-            m_pFiller->SetVisible(false);
-            m_pFiller2->SetVisible(false);
-            m_pCanvas->SetVisible(false);
-            m_pBackground->SetVisible(false);
         }
+    }
+
+    if (m_pCml)
+    {
+        float fTarget = m_bIsIngame ? CORE_MTA_BG_INGAME_ALPHA : CORE_MTA_BG_MAX_ALPHA;
+        m_pCml->Pulse(m_ucFade != FADE_INVISIBLE, fTarget > 0.0f ? m_fFader / fTarget : 1.0f, CmlState());
     }
 
     // Force the mainmenu on if we're at GTA's mainmenu or not ingame
@@ -695,7 +277,8 @@ void CMainMenu::Update()
             if (!g_pCore->GetCVars()->GetValue("discord_rpc_share_data_firsttime", false) && g_pCore->GetCVars()->GetValue("allow_discord_rpc", false) &&
                 !g_pCore->GetCVars()->GetValue("discord_rpc_share_data", false))
             {
-                m_Settings.ShowRichPresenceShareDataQuestionBox();
+                if (!CCmlMenuWeb::ShowRichPresenceConsent())
+                    m_Settings.ShowRichPresenceShareDataQuestionBox();
                 CVARS_SET("discord_rpc_share_data_firsttime", true);
             }
             else
@@ -724,12 +307,9 @@ void CMainMenu::Update()
             Hide();
     }
 
-    ulPreviousTick = GetTickCount32();
-
     // Call subdialog pulses
     m_ServerBrowser.Update();
     m_ServerInfo.DoPulse();
-    m_pLanguageSelector->DoPulse();
 }
 
 void CMainMenu::Show(bool bOverlay)
@@ -769,7 +349,6 @@ void CMainMenu::SetVisible(bool bVisible, bool bOverlay, bool bFrameDelay)
     if (!bVisible)
     {
         m_bFrameDelay = bFrameDelay;
-        SetMenuUnhovered();
         m_ServerBrowser.SetVisible(false);
         m_Settings.SetVisible(false);
         m_Credits.SetVisible(false);
@@ -783,14 +362,7 @@ void CMainMenu::SetVisible(bool bVisible, bool bOverlay, bool bFrameDelay)
         //        m_bIsInSubWindow = false;
     }
     else
-    {
         m_bFrameDelay = bFrameDelay;
-        SetMenuUnhovered();
-        m_pFiller->SetVisible(true);
-        m_pFiller2->SetVisible(true);
-        m_pCanvas->SetVisible(true);
-        m_pBackground->SetVisible(true);
-    }
 
     m_bHideGame = !bOverlay;
 }
@@ -810,127 +382,12 @@ void CMainMenu::SetIsIngame(bool bIsIngame)
 
         // Reset frame rate limit
         CCore::GetSingleton().RecalculateFrameRateLimit(-1, false);
-
-        m_ulMoveStartTick = GetTickCount32();
-        if (bIsIngame)
-        {
-            m_iMoveTargetPos = m_iSecondItemCentre;
-        }
-        else
-        {
-            if (m_menuItems.front() == m_pDisconnect)
-                m_menuItems.pop_front();
-
-            float fTopItemSize = m_menuItems.front()->image->GetSize(false).fY;
-            float fTopItemCentre = m_menuItems.front()->image->GetPosition(false).fY + fTopItemSize * 0.5f;
-            m_menuAY = fTopItemCentre - fTopItemSize * (CORE_MTA_HOVER_SCALE / CORE_MTA_NORMAL_SCALE) * 0.5f;
-            m_menuAY += BODGE_FACTOR_1;
-
-            m_pMenuArea->SetPosition(CVector2D(m_menuAX - m_iXOff, m_menuAY - m_iYOff) + BODGE_FACTOR_5, false);
-            m_pMenuArea->SetSize(CVector2D(m_menuBX - m_menuAX, m_menuBY - m_menuAY) + BODGE_FACTOR_6, false);
-            m_iMoveTargetPos = m_iFirstItemCentre;
-        }
-        m_iMoveStartPos = m_menuAY;
     }
 }
 
 bool CMainMenu::GetIsIngame()
 {
     return m_bIsIngame;
-}
-
-bool CMainMenu::OnMenuEnter(CGUIElement* pElement)
-{
-    m_bMouseOverMenu = true;
-    return true;
-}
-
-bool CMainMenu::OnMenuExit(CGUIElement* pElement)
-{
-    m_bMouseOverMenu = false;
-    return true;
-}
-
-bool CMainMenu::OnMenuClick(CGUIMouseEventArgs Args)
-{
-    CGUIElement* pElement = Args.pWindow;
-
-    // Only handle all our clicks to the menu from here
-    if (!m_pHoveredItem)
-        return true;
-
-    if (Args.button != LeftButton && m_pHoveredItem->menuType != MENU_ITEM_QUICK_CONNECT)
-        return true;
-
-    // For detecting startup problems
-    WatchDogUserDidInteractWithMenu();
-
-    // Possible disconnect question for user
-    if (g_pCore->IsConnected())
-    {
-        switch (m_pHoveredItem->menuType)
-        {
-            case MENU_ITEM_HOST_GAME:
-            case MENU_ITEM_MAP_EDITOR:
-                AskUserIfHeWantsToDisconnect(m_pHoveredItem->menuType);
-                return true;
-            case MENU_ITEM_DISCONNECT:
-                if (g_pCore->GetCVars()->GetValue("ask_before_disconnect", true))
-                {
-                    AskUserIfHeWantsToDisconnect(m_pHoveredItem->menuType);
-                    return true;
-                }
-
-                break;
-            default:
-                break;
-        }
-    }
-    else if (!g_pCore->IsNetworkReady())
-    {
-        switch (m_pHoveredItem->menuType)
-        {
-            // case MENU_ITEM_QUICK_CONNECT:  // We only prevent it for left click in OnQuickConnectButtonClick.
-            case MENU_ITEM_HOST_GAME:
-            case MENU_ITEM_MAP_EDITOR:
-                ShowNetworkNotReadyWindow();
-                return true;
-            default:
-                break;
-        }
-    }
-
-    switch (m_pHoveredItem->menuType)
-    {
-        case MENU_ITEM_DISCONNECT:
-            OnDisconnectButtonClick();
-            break;
-        case MENU_ITEM_QUICK_CONNECT:
-            OnQuickConnectButtonClick(pElement, Args.button == LeftButton);
-            break;
-        case MENU_ITEM_BROWSE_SERVERS:
-            OnBrowseServersButtonClick(pElement);
-            break;
-        case MENU_ITEM_HOST_GAME:
-            OnHostGameButtonClick();
-            break;
-        case MENU_ITEM_MAP_EDITOR:
-            OnEditorButtonClick();
-            break;
-        case MENU_ITEM_SETTINGS:
-            OnSettingsButtonClick(pElement);
-            break;
-        case MENU_ITEM_ABOUT:
-            OnAboutButtonClick(pElement);
-            break;
-        case MENU_ITEM_QUIT:
-            OnQuitButtonClick(pElement);
-            break;
-        default:
-            break;
-    }
-
-    return true;
 }
 
 bool CMainMenu::OnQuickConnectButtonClick(CGUIElement* pElement, bool left)
@@ -1066,146 +523,6 @@ bool CMainMenu::OnQuitButtonClick(CGUIElement* pElement)
     return true;
 }
 
-bool CMainMenu::OnNewsButtonClick(CGUIElement* pElement)
-{
-    // Return if we haven't faded in yet
-    if (m_ucFade != FADE_VISIBLE)
-        return false;
-
-    int iIndex = 0;
-    if (pElement)
-    {
-        // Calc index from color
-        CGUIColor color = dynamic_cast<CGUILabel*>(pElement)->GetTextColor();
-        for (uint i = 0; i < NUMELMS(headlineColors); i++)
-            if (color.R == headlineColors[i].R)
-                iIndex = i;
-    }
-
-    m_pNewsBrowser->SetVisible(true);
-    m_pNewsBrowser->SwitchToTab(iIndex);
-
-    return true;
-}
-
-sMenuItem* CMainMenu::CreateItem(unsigned char menuType, const char* szFilename, CVector2D vecRelPosition)
-{
-    CGUIStaticImage* pImage = reinterpret_cast<CGUIStaticImage*>(m_pManager->CreateStaticImage());
-
-    if (!pImage->LoadFromFile(PathJoin(g_pCore->GetLocalization()->GetLanguageDirectory(), szFilename)))
-    {
-        // Load en_US if no localization is available
-        auto pLanguage = g_pLocalization->GetLanguage("en_US");
-        pImage->LoadFromFile(PathJoin(g_pCore->GetLocalization()->GetLanguageDirectory(pLanguage), szFilename));
-    }
-
-    // Make our positions absolute
-    int iPosX = vecRelPosition.fX * m_iMenuSizeX;
-    int iPosY = vecRelPosition.fY * m_iMenuSizeY;
-
-    // Make our sizes relative to the size of menu, but in absolute coordinates
-    CVector2D vecNativeSize;
-    pImage->GetNativeSize(vecNativeSize);
-    int iSizeX = (vecNativeSize.fX / NATIVE_RES_X) * m_iMenuSizeX;
-    int iSizeY = (vecNativeSize.fY / NATIVE_RES_Y) * m_iMenuSizeY;
-
-    // Mark our bounding box's bottom value.
-    m_menuBY = (iPosY + (iSizeY * CORE_MTA_HOVER_SCALE) / 2) + m_iYOff;
-    m_menuBY += BODGE_FACTOR_2;
-
-    // Reduced their size down to unhovered size.
-    iSizeX = iSizeX * CORE_MTA_NORMAL_SCALE;
-    iSizeY = iSizeY * CORE_MTA_NORMAL_SCALE;
-    // Grab our draw position from which we enlarge from
-    iPosY = iPosY - (iSizeY / 2);
-
-    pImage->SetParent(m_pCanvas);
-    pImage->SetPosition(CVector2D(iPosX, iPosY), false);
-    pImage->SetSize(CVector2D(iSizeX, iSizeY), false);
-    pImage->SetProperty("InheritsAlpha", "False");
-    pImage->SetAlpha(CORE_MTA_NORMAL_ALPHA);
-
-    sMenuItem* s = new sMenuItem();
-    s->menuType = menuType;
-    s->drawPositionX = vecRelPosition.fX * m_iMenuSizeX;
-    s->drawPositionY = vecRelPosition.fY * m_iMenuSizeY;
-    s->nativeSizeX = vecNativeSize.fX;
-    s->nativeSizeY = vecNativeSize.fY;
-    s->image = pImage;
-    return s;
-}
-
-bool CMainMenu::SetItemHoverProgress(sMenuItem* pItem, float fProgress, bool bHovering)
-{
-    fProgress = Clamp<float>(0, fProgress, 1);
-
-    pItem->animProgress = fProgress;
-
-    // Always use OutQuad for both hovering and unhovering, to avoid animation glitches.
-    fProgress = -fProgress * (fProgress - 2);
-
-    // Work out the target scale
-    float fTargetScale = (CORE_MTA_HOVER_SCALE - CORE_MTA_NORMAL_SCALE) * (fProgress) + CORE_MTA_NORMAL_SCALE;
-
-    // Work out our current progress based upon the alpha value now
-    pItem->image->SetAlpha((CORE_MTA_HOVER_ALPHA - CORE_MTA_NORMAL_ALPHA) * (fProgress) + CORE_MTA_NORMAL_ALPHA);
-
-    int iSizeX = (pItem->nativeSizeX / NATIVE_RES_X) * m_iMenuSizeX * fTargetScale;
-    int iSizeY = (pItem->nativeSizeY / NATIVE_RES_Y) * m_iMenuSizeY * fTargetScale;
-
-    // Aligned to the left horizontally, aligned to the centre vertically
-    int iPosX = pItem->drawPositionX;
-    int iPosY = (pItem->drawPositionY) - (iSizeY * 0.5);
-
-    pItem->image->SetPosition(CVector2D(iPosX, iPosY), false);
-    pItem->image->SetSize(CVector2D(iSizeX, iSizeY), false);
-
-    // Return whether the hovering has maxed out
-    return bHovering ? (pItem->animProgress >= 1.0) : (pItem->animProgress <= 0.0f);
-}
-
-void CMainMenu::SetNewsHeadline(int iIndex, const SString& strHeadline, const SString& strDate, bool bIsNew)
-{
-    if (iIndex < 0 || iIndex > 2)
-        return;
-
-    m_pLatestNews->SetVisible(true);
-
-    // Headline
-    CGUILabel* pItem = m_pNewsItemLabels[iIndex];
-    CGUILabel* pItemShadow = m_pNewsItemShadowLabels[iIndex];
-    SColor     color = headlineColors[iIndex];
-    pItem->SetTextColor(color.R, color.G, color.B);
-    pItem->SetText(strHeadline);
-    pItemShadow->SetText(strHeadline);
-
-    // Switch font if it's too big
-    if (pItem->GetSize(false).fX < pItem->GetTextExtent())
-    {
-        const char* szFontName = "default-bold-small";
-        for (char i = 0; i < CORE_MTA_NEWS_ITEMS; i++)
-        {
-            // Try default-bold-small first, if that's too big use default-small
-            m_pNewsItemLabels[i]->SetFont(szFontName);
-            m_pNewsItemShadowLabels[i]->SetFont(szFontName);
-            if (strcmp(szFontName, "default-small") && (m_pNewsItemLabels[i]->GetSize(false).fX < m_pNewsItemLabels[i]->GetTextExtent()))
-            {
-                szFontName = "default-small";
-                i = -1;
-            }
-        }
-    }
-
-    // Set our Date labels
-    CGUILabel* pItemDate = m_pNewsItemDateLabels[iIndex];
-    pItemDate->SetText(strDate);
-
-    // 'NEW' sticker
-    CGUILabel* pNewLabel = m_pNewsItemNEWLabels[iIndex];
-    pNewLabel->SetVisible(bIsNew);
-    pNewLabel->SetPosition(CVector2D(pItem->GetPosition().fX + 4, pItem->GetPosition().fY - 4));
-}
-
 void CMainMenu::ReloadNews()
 {
     delete m_pNewsBrowser;
@@ -1298,4 +615,455 @@ void CMainMenu::WantsToDisconnectCallBack(void* pData, uint uiButton)
                 break;
         }
     }
+}
+
+static SString CmlJson(const SString& s)
+{
+    SString out = "\"";
+    for (unsigned char c : s)
+    {
+        if (c == '"' || c == '\\')
+        {
+            out += '\\';
+            out += static_cast<char>(c);
+        }
+        else if (c < 0x20)
+            out += ' ';
+        else
+            out += static_cast<char>(c);
+    }
+    return out + "\"";
+}
+
+void CMainMenu::CmlDrawBoot()
+{
+    if (m_bCmlBootDone)
+        return;
+    const unsigned long ulNow = GetTickCount32();
+    if (!m_ulCmlBootStart)
+        m_ulCmlBootStart = ulNow;
+    if (m_pCml && (m_pCml->IsActive() || m_pCml->IsFailed()) && !m_ulCmlBootUntil)
+        m_ulCmlBootUntil = ulNow + 300;
+    if (m_bIsIngame || (m_ulCmlBootUntil && ulNow >= m_ulCmlBootUntil) || ulNow - m_ulCmlBootStart > 20000)
+    {
+        m_bCmlBootDone = true;
+        if (m_pCmlBootTex)
+        {
+            m_pCmlBootTex->Release();
+            m_pCmlBootTex = nullptr;
+        }
+        return;
+    }
+    m_pGraphics->DrawRectangle(0, 0, m_ScreenSize.fX, m_ScreenSize.fY, 0xFF0E0F11);
+    if (!m_pCmlBootTex)
+        m_pCmlBootTex = m_pGraphics->GetRenderItemManager()->CreateTexture(CalcMTASAPath("MTA\\cgui\\images\\cm_boot.png"), nullptr, false);
+    if (m_pCmlBootTex && m_pCmlBootTex->m_uiSizeX && m_pCmlBootTex->m_uiSizeY)
+    {
+        const float fH = m_ScreenSize.fY * 0.3f;
+        const float fW = fH * m_pCmlBootTex->m_uiSizeX / m_pCmlBootTex->m_uiSizeY;
+        m_pGraphics->DrawTexture(m_pCmlBootTex, (m_ScreenSize.fX - fW) * 0.5f, (m_ScreenSize.fY - fH) * 0.5f, fW / m_pCmlBootTex->m_uiSizeX,
+                                 fH / m_pCmlBootTex->m_uiSizeY);
+    }
+}
+
+static bool CmlValidAddress(const SString& strAddr)
+{
+    SString strHost, strPort;
+    if (strAddr.length() > 21 || !strAddr.Split(":", &strHost, &strPort) || strHost.empty() || strPort.empty() || strHost.length() > 15 ||
+        strPort.length() > 5)
+        return false;
+    int iDots = 0;
+    for (char c : strHost)
+    {
+        if (c == '.')
+            iDots++;
+        else if (!isdigit(static_cast<unsigned char>(c)))
+            return false;
+    }
+    for (char c : strPort)
+        if (!isdigit(static_cast<unsigned char>(c)))
+            return false;
+    const int iPort = atoi(strPort);
+    return iDots == 3 && iPort > 0 && iPort <= 65535;
+}
+
+static SString CmlCleanName(const SString& strName)
+{
+    SString out;
+    for (unsigned char c : strName)
+    {
+        if (c < 0x20 || c == 0x7F)
+            continue;
+        out += static_cast<char>(c);
+        if (out.length() >= 80)
+            break;
+    }
+    return out;
+}
+
+static std::vector<std::vector<SString>> CmlReadList(const char* szVar, size_t uiFields, size_t uiMax)
+{
+    SString strRaw;
+    CVARS_GET(szVar, strRaw);
+    std::vector<SString> lines;
+    strRaw.Split("\n", lines);
+    std::vector<std::vector<SString>> out;
+    for (const SString& line : lines)
+    {
+        std::vector<SString> f;
+        line.Split("\t", f);
+        if (f.size() != uiFields || !CmlValidAddress(f[0]))
+            continue;
+        out.push_back(f);
+        if (out.size() >= uiMax)
+            break;
+    }
+    return out;
+}
+
+static unsigned int s_uiCmlListGen = 0;
+
+static void CmlWriteList(const char* szVar, const std::vector<std::vector<SString>>& list)
+{
+    s_uiCmlListGen++;
+    SString strRaw;
+    for (const auto& f : list)
+    {
+        if (!strRaw.empty())
+            strRaw += "\n";
+        for (size_t i = 0; i < f.size(); i++)
+            strRaw += (i ? "\t" : "") + f[i];
+    }
+    CVARS_SET(szVar, strRaw);
+    CCore::GetSingleton().SaveConfig();
+}
+
+static SString CmlIdForConnUncached(const SString& strConn);
+
+static SString CmlIdForConn(const SString& strConn)
+{
+    static SString      s_strConn, s_strId;
+    static unsigned int s_uiGen = ~0u;
+    if (strConn != s_strConn || s_uiGen != s_uiCmlListGen)
+    {
+        s_strConn = strConn;
+        s_uiGen = s_uiCmlListGen;
+        s_strId = CmlIdForConnUncached(strConn);
+    }
+    return s_strId;
+}
+
+static SString CmlIdForConnUncached(const SString& strConn)
+{
+    if (!CmlValidAddress(strConn))
+        return strConn;
+    for (const auto& f : CmlReadList("cml_recent", 4, 12))
+        if (f[3] == strConn && f[0] != strConn)
+            return f[0];
+    const size_t uiSep = strConn.rfind(':');
+    if (uiSep == std::string::npos)
+        return strConn;
+    const SString strIp = strConn.substr(0, uiSep);
+    const SString strPort = strConn.substr(uiSep + 1);
+    for (const auto& f : CmlReadList("cml_manual", 2, 20))
+        if (f[1] == strPort && f[0].substr(0, f[0].rfind(':')) == strIp && f[0] != strConn)
+            return f[0];
+    return strConn;
+}
+
+SString CMainMenu::CmlListsJson()
+{
+    if (!m_bCmlListsDirty)
+        return m_strCmlLists;
+    m_bCmlListsDirty = false;
+    SString strFavs, strRecent;
+    for (const auto& f : CmlReadList("cml_favs", 2, 50))
+        strFavs += SString("%s[%s,%s]", strFavs.empty() ? "" : ",", *CmlJson(f[0]), *CmlJson(f[1]));
+    for (const auto& f : CmlReadList("cml_recent", 4, 12))
+    {
+        const SString strConn = CmlValidAddress(f[3]) ? f[3] : f[0];
+        strRecent += SString("%s[%s,%s,%u,%s]", strRecent.empty() ? "" : ",", *CmlJson(f[0]), *CmlJson(f[1]), static_cast<uint>(atoi(f[2])), *CmlJson(strConn));
+    }
+    SString strManual;
+    for (const auto& f : CmlReadList("cml_manual", 2, 20))
+    {
+        const int iPort = atoi(f[1]);
+        if (iPort > 0 && iPort <= 65535)
+            strManual += SString("%s[%s,%d]", strManual.empty() ? "" : ",", *CmlJson(f[0]), iPort);
+    }
+    SString strLocal;
+    for (const auto& f : CmlReadList("cml_favs_local", 1, 50))
+        strLocal += SString("%s%s", strLocal.empty() ? "" : ",", *CmlJson(f[0]));
+    CmlPlayLoad();
+    SString strTime;
+    for (const auto& item : g_CmlPlay)
+        if (item.second >= 60)
+            strTime += SString("%s%s:%u", strTime.empty() ? "" : ",", *CmlJson(item.first), item.second);
+    m_strCmlLists = SString("\"favs\":[%s],\"recent\":[%s],\"manual\":[%s],\"favLocal\":[%s],\"time\":{%s}", *strFavs, *strRecent, *strManual, *strLocal, *strTime);
+    return m_strCmlLists;
+}
+
+void CMainMenu::CmlAddRecent(const SString& strId, const SString& strName, const SString& strConn)
+{
+    auto list = CmlReadList("cml_recent", 4, 12);
+    SString strKeepName = strName;
+    for (auto it = list.begin(); it != list.end();)
+    {
+        if ((*it)[0] == strId || (strConn != strId && (*it)[0] == strConn))
+        {
+            if (strKeepName.empty() && (*it)[0] == strId)
+                strKeepName = (*it)[1];
+            it = list.erase(it);
+        }
+        else
+            ++it;
+    }
+    list.insert(list.begin(), {strId, CmlCleanName(strKeepName), SString("%u", static_cast<uint>(time(nullptr))), strConn});
+    if (list.size() > 12)
+        list.resize(12);
+    CmlWriteList("cml_recent", list);
+    m_bCmlListsDirty = true;
+    CCmlAccount::ServerOp("recent", strId, CmlCleanName(strKeepName), true, strConn, 0);
+}
+
+void CMainMenu::CmlToggleFav(const SString& strId, const SString& strName)
+{
+    auto list = CmlReadList("cml_favs", 2, 50);
+    bool bRemoved = false;
+    for (auto it = list.begin(); it != list.end();)
+    {
+        if ((*it)[0] == strId)
+        {
+            it = list.erase(it);
+            bRemoved = true;
+        }
+        else
+            ++it;
+    }
+    if (!bRemoved)
+    {
+        if (list.size() >= 50)
+            list.pop_back();
+        list.insert(list.begin(), {strId, CmlCleanName(strName)});
+    }
+    CmlWriteList("cml_favs", list);
+    auto local = CmlReadList("cml_favs_local", 1, 50);
+    for (auto it = local.begin(); it != local.end();)
+        it = (*it)[0] == strId ? local.erase(it) : it + 1;
+    if (!bRemoved)
+        local.insert(local.begin(), {strId});
+    if (local.size() > 50)
+        local.resize(50);
+    CmlWriteList("cml_favs_local", local);
+    m_bCmlListsDirty = true;
+    CCmlAccount::ServerOp("fav", strId, CmlCleanName(strName), !bRemoved, SString(), 0);
+}
+
+void CMainMenu::CmlSetLists(const SString& strRaw)
+{
+    std::vector<SString> lines;
+    strRaw.Split("\n", lines);
+    std::vector<std::vector<SString>> favs, recent;
+    for (const SString& line : lines)
+    {
+        std::vector<SString> f;
+        line.Split("\t", f);
+        if (f.size() == 3 && f[0] == "F" && CmlValidAddress(f[1]) && favs.size() < 50)
+            favs.push_back({f[1], CmlCleanName(f[2])});
+        else if (f.size() == 5 && f[0] == "R" && CmlValidAddress(f[1]) && recent.size() < 12)
+            recent.push_back({f[1], CmlCleanName(f[2]), SString("%u", static_cast<uint>(strtoul(f[3], nullptr, 10))), CmlValidAddress(f[4]) ? f[4] : f[1]});
+    }
+    CmlWriteList("cml_favs", favs);
+    CmlWriteList("cml_recent", recent);
+    m_bCmlListsDirty = true;
+}
+
+SString CMainMenu::CmlState()
+{
+    SString strHost;
+    int     iPort = 0;
+    CVARS_GET("host", strHost);
+    CVARS_GET("port", iPort);
+    if (strHost == "localhost")
+        strHost = "127.0.0.1";
+    const SString strConnAddress = strHost.empty() ? SString() : SString("%s:%d", *strHost, iPort);
+    const SString strAddress = CmlIdForConn(strConnAddress);
+    CCmlAccount::SetServerId(m_bIsIngame ? strAddress : SString());
+    SString       strName = strAddress;
+    if (strHost == "127.0.0.1")
+        strName = "Lokalny serwer testowy";
+
+    if (m_bIsIngame && CmlValidAddress(strConnAddress) && strConnAddress != m_strCmlRecorded)
+    {
+        m_strCmlRecorded = strConnAddress;
+        if (strConnAddress == m_strCmlPendingConn && CmlValidAddress(m_strCmlPendingId))
+            CmlAddRecent(m_strCmlPendingId, m_strCmlPendingName, strConnAddress);
+        else
+            CmlAddRecent(strAddress, "", strConnAddress);
+        m_strCmlPendingConn.clear();
+    }
+    else if (!m_bIsIngame)
+        m_strCmlRecorded.clear();
+
+    SString strNick;
+    CVARS_GET("nick", strNick);
+    const float fSfx = Clamp(0.0f, CVARS_GET_VALUE<float>("cml_menu_sfx") * CVARS_GET_VALUE<float>("mastervolume"), 1.0f);
+    SString     strVersion = "MTA " MTA_DM_VERSIONSTRING;
+    SString     strFilter;
+    CVARS_GET("cml_list_filter", strFilter);
+    const size_t uiTab = strFilter.find('|');
+    const SString strFilterFlags = uiTab == std::string::npos ? strFilter : strFilter.substr(0, uiTab);
+    const SString strFilterQ = uiTab == std::string::npos ? SString() : strFilter.substr(uiTab + 1);
+    return SString("{\"connected\":%s,\"server\":%s,\"address\":%s,\"last\":%s,\"lastAddress\":%s,\"version\":%s,\"nick\":%s,\"sfx\":%d,\"filterFlags\":%s,\"filterQ\":%s,%s,%s}",
+                   m_bIsIngame ? "true" : "false", *CmlJson(m_bIsIngame ? strName : SString()), *CmlJson(m_bIsIngame ? strAddress : SString()),
+                   *CmlJson(m_bIsIngame ? SString() : strName), *CmlJson(m_bIsIngame ? SString() : strAddress), *CmlJson(strVersion),
+                   *CmlJson(CmlCleanName(strNick).Left(22)), static_cast<int>(fSfx * 100.0f + 0.5f), *CmlJson(strFilterFlags), *CmlJson(strFilterQ), *CmlListsJson(), *CCmlAccount::StateJson());
+}
+
+void CMainMenu::CmlAction(const SString& strAction, const SString& strArg)
+{
+    WatchDogUserDidInteractWithMenu();
+    if (strAction == "console")
+    {
+        CLocalGUI::GetSingleton().SetConsoleVisible(!CLocalGUI::GetSingleton().IsConsoleVisible());
+        return;
+    }
+
+    if (strAction == "list_filter")
+    {
+        const size_t uiSep = strArg.find('\t');
+        if (uiSep == std::string::npos || uiSep > 3 || strArg.length() > 260)
+            return;
+        SString strFlags;
+        for (char c : strArg.substr(0, uiSep))
+            if ((c == 'f' || c == 'o' || c == 'p') && strFlags.find(c) == std::string::npos)
+                strFlags += c;
+        SString strQ;
+        for (unsigned char c : strArg.substr(uiSep + 1))
+            if (c >= 0x20 && c != 0x7F)
+                strQ += static_cast<char>(c);
+        const SString strNew = strFlags + "|" + strQ;
+        SString       strOld;
+        CVARS_GET("cml_list_filter", strOld);
+        if (strNew != strOld)
+        {
+            CVARS_SET("cml_list_filter", strNew);
+            CCore::GetSingleton().SaveConfig();
+        }
+        return;
+    }
+
+    if (m_ucFade != FADE_VISIBLE)
+        return;
+
+    if (strAction == "fav")
+    {
+        std::vector<SString> f;
+        strArg.Split("\t", f);
+        if (f.size() == 2 && CmlValidAddress(f[0]))
+            CmlToggleFav(f[0], f[1]);
+        return;
+    }
+
+    if (strAction == "lists_set")
+    {
+        CmlSetLists(strArg);
+        return;
+    }
+
+    if (strAction == "recent_fix")
+    {
+        std::vector<SString> f;
+        strArg.Split("	", f);
+        if (f.size() != 2 || !CmlValidAddress(f[0]) || !CmlValidAddress(f[1]) || f[0] == f[1])
+            return;
+        if (f[0].substr(0, f[0].rfind(':')) != f[1].substr(0, f[1].rfind(':')))
+            return;
+        auto list = CmlReadList("cml_recent", 4, 12);
+        bool bPolluted = false;
+        for (const auto& r : list)
+            if (r[0] == f[1] && r[3] == f[1])
+                bPolluted = true;
+        if (!bPolluted)
+            return;
+        std::vector<std::vector<SString>> out;
+        int                               iAt = -1;
+        for (const auto& r : list)
+        {
+            if (r[0] != f[0] && !(r[0] == f[1] && r[3] == f[1]))
+            {
+                out.push_back(r);
+                continue;
+            }
+            if (iAt < 0)
+            {
+                iAt = static_cast<int>(out.size());
+                out.push_back({f[0], r[1], r[2], f[1]});
+            }
+            else if (out[iAt][1].empty())
+                out[iAt][1] = r[1];
+        }
+        CmlWriteList("cml_recent", out);
+        m_bCmlListsDirty = true;
+        CCmlAccount::ServerOp("recent", f[0], out[iAt][1], true, f[1], static_cast<unsigned int>(strtoul(out[iAt][2], nullptr, 10)));
+        return;
+    }
+
+    if (strAction == "manual_set" || strAction == "manual_del")
+    {
+        std::vector<SString> f;
+        strArg.Split("\t", f);
+        if (f.empty() || !CmlValidAddress(f[0]))
+            return;
+        auto list = CmlReadList("cml_manual", 2, 20);
+        for (auto it = list.begin(); it != list.end();)
+            it = (*it)[0] == f[0] ? list.erase(it) : it + 1;
+        if (strAction == "manual_set")
+        {
+            const int iPort = f.size() == 2 ? atoi(f[1]) : 0;
+            if (iPort < 1 || iPort > 65535)
+                return;
+            list.insert(list.begin(), {f[0], SString("%d", iPort)});
+            if (list.size() > 20)
+                list.resize(20);
+        }
+        CmlWriteList("cml_manual", list);
+        m_bCmlListsDirty = true;
+        return;
+    }
+
+    if (strAction == "connect")
+    {
+        std::vector<SString> f;
+        strArg.Split("\t", f);
+        if (f.empty() || !CmlValidAddress(f[0]))
+            return;
+        SString strHost, strPort;
+        f[0].Split(":", &strHost, &strPort);
+        if (!g_pCore->IsNetworkReady())
+        {
+            ShowNetworkNotReadyWindow();
+            return;
+        }
+        m_strCmlPendingConn = f[0];
+        m_strCmlPendingId = f.size() >= 2 && CmlValidAddress(f[1]) ? f[1] : f[0];
+        m_strCmlPendingName = f.size() >= 3 ? CmlCleanName(f[2]) : SString();
+        CCommands::GetSingleton().Execute("connect", SString("%s %s", *strHost, *strPort));
+        return;
+    }
+
+    if (strAction == "resume")
+        OnResumeButtonClick(nullptr);
+    else if (strAction == "reconnect" && !m_bIsIngame)
+        OnQuickConnectButtonClick(nullptr, true);
+    else if (strAction == "browse")
+        OnBrowseServersButtonClick(nullptr);
+    else if (strAction == "settings")
+        OnSettingsButtonClick(nullptr);
+    else if (strAction == "about")
+        OnAboutButtonClick(nullptr);
+    else if (strAction == "quit")
+        OnQuitButtonClick(nullptr);
+    else if (strAction == "disconnect" && m_bIsIngame)
+        OnDisconnectButtonClick();
 }

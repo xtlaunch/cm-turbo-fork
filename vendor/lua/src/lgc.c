@@ -607,7 +607,14 @@ static l_mem singlestep (lua_State *L) {
 }
 
 
-void luaC_step (lua_State *L) {
+static lua_GCHook pGCHook = NULL;
+
+LUA_API void lua_registerGCHook ( lua_GCHook f ) {
+  pGCHook = f;
+}
+
+
+static void luaC_step_inner (lua_State *L) {
   global_State *g = G(L);
   l_mem lim = (GCSTEPSIZE/100) * g->gcstepmul;
   if (lim == 0)
@@ -632,7 +639,15 @@ void luaC_step (lua_State *L) {
 }
 
 
-void luaC_fullgc (lua_State *L) {
+void luaC_step (lua_State *L) {
+  lua_GCHook h = pGCHook;
+  if (h) h(L, 1);
+  luaC_step_inner(L);
+  if (h) h(L, 0);
+}
+
+
+static void luaC_fullgc_inner (lua_State *L) {
   global_State *g = G(L);
   if (g->gcstate <= GCSpropagate) {
     /* reset sweep marks to sweep all elements (returning them to white) */
@@ -655,6 +670,14 @@ void luaC_fullgc (lua_State *L) {
     singlestep(L);
   }
   setthreshold(g);
+}
+
+
+void luaC_fullgc (lua_State *L) {
+  lua_GCHook h = pGCHook;
+  if (h) h(L, 1);
+  luaC_fullgc_inner(L);
+  if (h) h(L, 0);
 }
 
 

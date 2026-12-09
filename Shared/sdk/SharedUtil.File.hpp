@@ -1842,6 +1842,11 @@ bool SharedUtil::GetFileAttributesExWithTimeout(const wchar_t* path, WIN32_FILE_
     return false;
 }
 
+bool SharedUtil::IsFilePathSafe(const char* filename) noexcept
+{
+    return File::IsPathSafe(filename);
+}
+
 bool SharedUtil::FileLoadWithTimeout(const SString& filePath, SString& outBuffer, DWORD timeoutMs) noexcept
 {
     outBuffer.clear();
